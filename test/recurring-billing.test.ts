@@ -115,7 +115,7 @@ describe("Sistem Penagihan & Invoice Sewa Bulanan Otomatis (Recurring Billing)",
       expect(month2.getDate()).toBe(15);
     });
 
-    it("membuat Invoice baru untuk booking aktif dengan komisi 3% dan Snap Pay URL", async () => {
+    it("membuat Invoice baru untuk booking aktif dengan komisi 0% (renewal) dan Snap Pay URL", async () => {
       const refDate = new Date("2026-09-08T00:00:00.000Z");
       const moveInDate = new Date("2026-08-15T00:00:00.000Z");
 
@@ -158,11 +158,11 @@ describe("Sistem Penagihan & Invoice Sewa Bulanan Otomatis (Recurring Billing)",
       expect(createArg.booking_id).toBe("booking-active-123");
       expect(createArg.month_period).toBe(2);
       expect(createArg.amount).toBe(1000000);
-      // Komisi platform 3% dari Rp 1.000.000 = Rp 30.000
-      expect(createArg.platform_fee).toBe(30000);
+      // Komisi platform 0% untuk perpanjangan bulan ke-2+
+      expect(createArg.platform_fee).toBe(0);
       expect(createArg.service_fee).toBe(5000);
       expect(createArg.total_amount).toBe(1005000);
-      expect(createArg.net_owner_amount).toBe(970000);
+      expect(createArg.net_owner_amount).toBe(1000000);
       expect(createArg.status).toBe("PENDING");
       expect(createArg.snap_token).toBe("snap-mock-token-xyz");
       expect(createArg.snap_redirect_url).toContain("midtrans.com");

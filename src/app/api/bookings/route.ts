@@ -3,6 +3,7 @@ import { cookies } from "next/headers";
 import { prisma } from "@/lib/prisma";
 import { verifyUserToken } from "@/lib/auth";
 import { createInAppNotification } from "@/lib/notifications";
+import { calculateBookingFinancials } from "@/lib/midtrans";
 
 export async function POST(request: Request) {
   try {
@@ -248,7 +249,13 @@ export async function POST(request: Request) {
         throw new Error("Tarif sewa properti ini belum ditentukan oleh pemilik kos.");
       }
 
-      // 4. Buat Data Booking jika update kamar di atas berhasil
+      // 4. Hitung snapshot finansial & buat Data Booking jika update kamar di atas berhasil
+      const financials = calculateBookingFinancials({
+        rentPrice: bookingAmount,
+        isRenewal: false,
+        securityDeposit,
+      });
+
       const newBooking = await tx.booking.create({
         data: {
           property_id: propertyId.trim(),
@@ -257,9 +264,14 @@ export async function POST(request: Request) {
           student_whatsapp: resolvedWaNumber,
           move_in_date: parsedDate,
           status: "PENDING",
-          amount: bookingAmount,
-          security_deposit: securityDeposit,
-          deposit_status: securityDeposit > 0 ? "HELD" : "NONE",
+          amount: financials.rentPrice,
+          service_fee: financials.serviceFee,
+          security_deposit: financials.securityDeposit,
+          deposit_status: financials.securityDeposit > 0 ? "HELD" : "NONE",
+          is_renewal: false,
+          commission_rate: financials.commissionRate,
+          commission_amount: financials.commissionAmount,
+          net_owner_amount: financials.netOwnerAmount,
           user_id: userPayload.userId,
         },
         include: {

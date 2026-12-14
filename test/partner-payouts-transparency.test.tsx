@@ -63,7 +63,7 @@ describe("Partner Payout Transparency & Invoices - Issue #398", () => {
       expect(data.success).toBe(false);
     });
 
-    it("menormalisasi data payout legacy dengan kalkulasi komisi 3% dan net otomatis", async () => {
+    it("menormalisasi data payout legacy dengan kalkulasi komisi 5% dan net otomatis", async () => {
       vi.mocked(cookies).mockResolvedValue({
         get: vi.fn().mockReturnValue({ value: "valid-token" }),
       } as never);
@@ -100,10 +100,47 @@ describe("Partner Payout Transparency & Invoices - Issue #398", () => {
       const item = data.data[0];
       // Gross fallback ke p.amount = 2.000.000
       expect(item.gross_amount).toBe(2000000);
-      // Fee 3% dari 2.000.000 = 60.000
-      expect(item.platform_fee).toBe(60000);
-      // Net = 2.000.000 - 60.000 = 1.940.000
-      expect(item.net_amount).toBe(1940000);
+      // Fee 5% dari 2.000.000 = 100.000
+      expect(item.platform_fee).toBe(100000);
+      // Net = 2.000.000 - 100.000 = 1.900.000
+      expect(item.net_amount).toBe(1900000);
+    });
+
+    it("mempertahankan platform_fee 0 pada payout perpanjangan (MONTHLY_RENEWAL)", async () => {
+      vi.mocked(cookies).mockResolvedValue({
+        get: vi.fn().mockReturnValue({ value: "valid-token" }),
+      } as never);
+      vi.mocked(verifyOwnerToken).mockResolvedValue({ ownerId: "owner-123" } as never);
+
+      const mockRenewalPayouts = [
+        {
+          id: "pay-renewal-1",
+          booking_id: "book-3",
+          owner_id: "owner-123",
+          payout_type: "MONTHLY_RENEWAL",
+          amount: 850000,
+          gross_amount: 850000,
+          platform_fee: 0,
+          net_amount: 850000,
+          status: "PAYOUT_PAID",
+          created_at: new Date("2026-12-01T00:00:00Z"),
+          booking: {
+            id: "book-3",
+            student_name: "Siti",
+            is_renewal: true,
+            property: { id: "p-1", name: "Kos Graha Subang" },
+          },
+        },
+      ];
+
+      vi.mocked(prisma.payout.findMany).mockResolvedValue(mockRenewalPayouts as never);
+
+      const res = await getPartnerPayouts();
+      expect(res.status).toBe(200);
+      const data = await res.json();
+      expect(data.data[0].gross_amount).toBe(850000);
+      expect(data.data[0].platform_fee).toBe(0);
+      expect(data.data[0].net_amount).toBe(850000);
     });
 
     it("mempertahankan nilai rincian eksplisit jika sudah tersimpan di database", async () => {
@@ -143,7 +180,7 @@ describe("Partner Payout Transparency & Invoices - Issue #398", () => {
   });
 
   describe("Payout Processor: processReadyPayouts()", () => {
-    it("membuat payout dengan perhitungan komisi platform 3% pada saat pelepasan escrow", async () => {
+    it("membuat payout dengan perhitungan komisi platform 5% pada saat pelepasan escrow", async () => {
       const mockReadyBookings = [
         {
           id: "book-escrow-1",
@@ -173,10 +210,11 @@ describe("Partner Payout Transparency & Invoices - Issue #398", () => {
         data: {
           booking_id: "book-escrow-1",
           owner_id: "owner-999",
-          amount: 970000, // net amount (1.000.000 - 30.000)
+          payout_type: "INITIAL_BOOKING",
+          amount: 950000, // net amount (1.000.000 - 50.000)
           gross_amount: 1000000,
-          platform_fee: 30000, // 3%
-          net_amount: 970000,
+          platform_fee: 50000, // 5%
+          net_amount: 950000,
           status: "PAYOUT_PENDING",
         },
       });

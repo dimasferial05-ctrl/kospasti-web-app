@@ -3,6 +3,7 @@ import { cookies } from "next/headers";
 import { prisma } from "@/lib/prisma";
 import { verifyUserToken } from "@/lib/auth";
 import { createInAppNotification } from "@/lib/notifications";
+import { calculateBookingFinancials, SERVICE_FEE } from "@/lib/midtrans";
 
 const ELIGIBLE_RENEWAL_STATUSES = [
   "PAID",
@@ -150,9 +151,16 @@ export async function POST(
       existingBooking.amount ??
       0;
 
-    // 8. Buat Booking Baru dengan Status PENDING
+    // 8. Hitung finansial perpanjangan (komisi 0%, fee layanan Rp5.000) & Buat Booking Baru
     // Catatan: TIDAK mengurangi available_rooms karena kamar fisik sudah ditempati oleh penyewa yang sama (occupancy retention)
     // Deposit jaminan kerusakan diatur 0 (NONE) karena deposit awal dari booking pertama tetap aktif ditahan di rekening bersama Escrow
+    const financials = calculateBookingFinancials({
+      rentPrice: rentalAmount,
+      isRenewal: true,
+      securityDeposit: 0,
+      serviceFee: existingBooking.service_fee || SERVICE_FEE,
+    });
+
     const newBooking = await prisma.booking.create({
       data: {
         property_id: existingBooking.property_id,
@@ -161,10 +169,14 @@ export async function POST(
         student_whatsapp: existingBooking.student_whatsapp,
         move_in_date: nextMoveInDate,
         status: "PENDING",
-        amount: rentalAmount,
-        service_fee: existingBooking.service_fee || 5000,
+        amount: financials.rentPrice,
+        service_fee: financials.serviceFee,
         security_deposit: 0,
         deposit_status: "NONE",
+        is_renewal: true,
+        commission_rate: financials.commissionRate,
+        commission_amount: financials.commissionAmount,
+        net_owner_amount: financials.netOwnerAmount,
         user_id: userPayload.userId,
       },
       include: {

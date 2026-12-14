@@ -1,6 +1,10 @@
 import { prisma } from "@/lib/prisma";
 import { notifyEscrowReleased } from "@/lib/notifications";
-import { calculatePlatformCommission } from "@/lib/midtrans";
+import {
+  calculatePlatformCommission,
+  INITIAL_COMMISSION_RATE,
+  RENEWAL_COMMISSION_RATE,
+} from "@/lib/midtrans";
 
 /**
  * Lazy evaluation processor untuk grace period payout (12 jam setelah check-in dikonfirmasi).
@@ -33,7 +37,14 @@ export async function processReadyPayouts(): Promise<number> {
           ? booking.amount
           : booking.room_type?.price_per_month || booking.property?.price_per_month || 0;
 
-      const commission = calculatePlatformCommission(rawRent);
+      const isRenewal = Boolean(booking.is_renewal);
+      const effectiveRate = isRenewal
+        ? RENEWAL_COMMISSION_RATE
+        : typeof booking.commission_rate === "number"
+        ? booking.commission_rate
+        : INITIAL_COMMISSION_RATE;
+      const commission = calculatePlatformCommission(rawRent, effectiveRate);
+      const payoutType = isRenewal ? "MONTHLY_RENEWAL" : "INITIAL_BOOKING";
       const payoutAmount = commission.netAmount;
 
       await prisma.$transaction([
@@ -41,6 +52,7 @@ export async function processReadyPayouts(): Promise<number> {
           data: {
             booking_id: booking.id,
             owner_id: booking.property.owner_id,
+            payout_type: payoutType,
             amount: commission.netAmount,
             gross_amount: commission.grossAmount,
             platform_fee: commission.platformFee,

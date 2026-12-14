@@ -70,13 +70,13 @@ describe("Integrasi Payment Gateway Midtrans, Monetisasi & Webhook (Issue #394)"
       expect(isInvalid).toBe(false);
     });
 
-    it("menghitung komisi platform (Take Rate 3%) dan nominal bersih payout pemilik kos", () => {
+    it("menghitung komisi platform (Take Rate 5% booking awal) dan nominal bersih payout pemilik kos", () => {
       const rentAmount = 1000000; // Sewa Rp 1.000.000
       const commission = calculatePlatformCommission(rentAmount, DEFAULT_TAKE_RATE);
 
       expect(commission.grossAmount).toBe(1000000);
-      expect(commission.platformFee).toBe(30000); // 3% dari 1jt = Rp 30.000
-      expect(commission.netAmount).toBe(970000); // Rp 970.000 diterima pemilik
+      expect(commission.platformFee).toBe(50000); // 5% dari 1jt = Rp 50.000
+      expect(commission.netAmount).toBe(950000); // Rp 950.000 diterima pemilik
     });
 
     it("mengevaluasi status Midtrans ke status pesanan KosPasti secara akurat", () => {

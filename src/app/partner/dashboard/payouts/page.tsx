@@ -24,7 +24,9 @@ import { PayoutInvoiceModal } from "@/components/partner/PayoutInvoiceModal";
 
 interface PayoutRecord {
   id: string;
-  booking_id: string;
+  booking_id: string | null;
+  invoice_id?: string | null;
+  payout_type?: string;
   amount: number;
   gross_amount?: number;
   platform_fee?: number;
@@ -45,7 +47,7 @@ interface PayoutRecord {
       id: string;
       name: string;
     };
-  };
+  } | null;
 }
 
 export default function PartnerPayoutsPage() {
@@ -111,9 +113,17 @@ export default function PartnerPayoutsPage() {
   };
 
   const getPayoutMetrics = (p: PayoutRecord) => {
-    const gross = p.gross_amount && p.gross_amount > 0 ? p.gross_amount : p.amount || 0;
-    const fee = p.platform_fee && p.platform_fee > 0 ? p.platform_fee : Math.round(gross * 0.03);
-    const net = p.net_amount && p.net_amount > 0 ? p.net_amount : Math.max(0, gross - fee);
+    const hasExplicitBreakdown = (p.gross_amount ?? 0) > 0 && (p.net_amount ?? 0) > 0;
+    const gross = (p.gross_amount ?? 0) > 0 ? p.gross_amount! : p.amount || 0;
+    const isRenewal = p.payout_type === "MONTHLY_RENEWAL";
+    const fee = hasExplicitBreakdown
+      ? p.platform_fee ?? 0
+      : isRenewal
+      ? 0
+      : p.platform_fee && p.platform_fee > 0
+      ? p.platform_fee
+      : Math.round(gross * 0.05);
+    const net = (p.net_amount ?? 0) > 0 ? p.net_amount! : Math.max(0, gross - fee);
     return { gross, fee, net };
   };
 
@@ -270,7 +280,7 @@ export default function PartnerPayoutsPage() {
                   <th className="py-3.5 px-6">Penyewa &amp; Kos</th>
                   <th className="py-3.5 px-4">Tanggal Check-In</th>
                   <th className="py-3.5 px-4 text-right">Nilai Sewa (Gross)</th>
-                  <th className="py-3.5 px-4 text-right">Komisi (3%)</th>
+                  <th className="py-3.5 px-4 text-right">Komisi Platform</th>
                   <th className="py-3.5 px-4 text-right">Dana Bersih (Net)</th>
                   <th className="py-3.5 px-4 text-center">Status</th>
                   <th className="py-3.5 px-6 text-right">Aksi</th>

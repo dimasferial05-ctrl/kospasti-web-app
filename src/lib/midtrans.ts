@@ -1,7 +1,10 @@
 import crypto from "crypto";
 
 export const SERVICE_FEE = 5000;
-export const DEFAULT_TAKE_RATE = 0.03; // 3% potongan komisi pemilik kos
+export const INITIAL_COMMISSION_RATE = 0.05; // 5% komisi pemilik untuk booking bulan ke-1
+export const RENEWAL_COMMISSION_RATE = 0; // 0% komisi pemilik untuk perpanjangan bulan ke-2+
+/** @deprecated Gunakan INITIAL_COMMISSION_RATE atau RENEWAL_COMMISSION_RATE secara eksplisit */
+export const DEFAULT_TAKE_RATE = INITIAL_COMMISSION_RATE;
 
 export function isMidtransProduction(): boolean {
   return process.env.MIDTRANS_IS_PRODUCTION === "true";
@@ -263,12 +266,69 @@ export function verifyMidtransSignature(
   }
 }
 
+export interface BookingFinancialsParams {
+  rentPrice: number;
+  isRenewal?: boolean;
+  securityDeposit?: number;
+  serviceFee?: number;
+  customCommissionRate?: number;
+}
+
+export interface BookingFinancialsResult {
+  rentPrice: number;
+  serviceFee: number;
+  securityDeposit: number;
+  totalTenantAmount: number;
+  commissionRate: number;
+  commissionAmount: number;
+  netOwnerAmount: number;
+}
+
+/**
+ * Kalkulator monetisasi terpusat (server-side) untuk transaksi sewa KosPasti:
+ * - Booking bulan ke-1: komisi pemilik 5% (`INITIAL_COMMISSION_RATE`), biaya layanan penyewa Rp5.000
+ * - Perpanjangan bulan ke-2+: komisi pemilik 0% (`RENEWAL_COMMISSION_RATE`), biaya layanan penyewa Rp5.000
+ * - Deposit jaminan ditambahkan ke total bayar penyewa tanpa dipotong komisi.
+ */
+export function calculateBookingFinancials({
+  rentPrice,
+  isRenewal = false,
+  securityDeposit = 0,
+  serviceFee = SERVICE_FEE,
+  customCommissionRate,
+}: BookingFinancialsParams): BookingFinancialsResult {
+  const safeRent = Math.max(0, Math.round(rentPrice));
+  const safeServiceFee = Math.max(0, Math.round(serviceFee));
+  const safeDeposit = Math.max(0, Math.round(securityDeposit));
+
+  const commissionRate =
+    typeof customCommissionRate === "number"
+      ? Math.max(0, customCommissionRate)
+      : isRenewal
+      ? RENEWAL_COMMISSION_RATE
+      : INITIAL_COMMISSION_RATE;
+
+  const commissionAmount = Math.round(safeRent * commissionRate);
+  const netOwnerAmount = Math.max(0, safeRent - commissionAmount);
+  const totalTenantAmount = safeRent + safeServiceFee + safeDeposit;
+
+  return {
+    rentPrice: safeRent,
+    serviceFee: safeServiceFee,
+    securityDeposit: safeDeposit,
+    totalTenantAmount,
+    commissionRate,
+    commissionAmount,
+    netOwnerAmount,
+  };
+}
+
 /**
  * Menghitung komisi platform (Take Rate) saat pencairan sewa ke pemilik kos
  */
 export function calculatePlatformCommission(
   rentAmount: number,
-  rate: number = DEFAULT_TAKE_RATE
+  rate: number = INITIAL_COMMISSION_RATE
 ): {
   grossAmount: number;
   platformFee: number;
