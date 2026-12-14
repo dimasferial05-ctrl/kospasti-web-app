@@ -25,7 +25,8 @@ import {
 
 interface PayoutRecord {
   id: string;
-  booking_id: string;
+  booking_id: string | null;
+  invoice_id?: string | null;
   amount: number;
   status: string;
   payout_method_snapshot: string | null;
@@ -53,7 +54,7 @@ interface PayoutRecord {
       name: string;
       email: string;
     } | null;
-  };
+  } | null;
   owner: {
     id: string;
     name: string;
@@ -225,8 +226,8 @@ export default function AdminPayoutsPage() {
     if (searchQuery.trim()) {
       const q = searchQuery.toLowerCase();
       const matchOwner = p.owner.name.toLowerCase().includes(q) || p.owner.whatsapp_number.includes(q);
-      const matchProperty = p.booking.property.name.toLowerCase().includes(q);
-      const matchTenant = p.booking.student_name.toLowerCase().includes(q);
+      const matchProperty = (p.booking?.property?.name || "").toLowerCase().includes(q);
+      const matchTenant = (p.booking?.student_name || "").toLowerCase().includes(q);
       return matchOwner || matchProperty || matchTenant;
     }
 
@@ -589,11 +590,11 @@ export default function AdminPayoutsPage() {
                         <td className="py-4 px-6 space-y-0.5 text-xs">
                           <div className="font-bold text-slate-900 dark:text-white flex items-center gap-1.5">
                             <Building className="w-3.5 h-3.5 text-slate-400" />
-                            {p.booking.property.name}
+                            {p.booking?.property?.name || "Tagihan Bulanan"}
                           </div>
                           <div className="text-slate-500 dark:text-slate-400 flex items-center gap-1.5">
                             <User className="w-3.5 h-3.5 text-slate-400" />
-                            Penyewa: {p.booking.student_name}
+                            Penyewa: {p.booking?.student_name || "-"}
                           </div>
                         </td>
 
@@ -677,7 +678,7 @@ export default function AdminPayoutsPage() {
                     </h3>
                   </div>
                   <p className="text-xs text-slate-500 dark:text-slate-400">
-                    ID Booking: {selectedPayout.booking_id}
+                    ID Referensi: {selectedPayout.booking_id || selectedPayout.invoice_id || selectedPayout.id}
                   </p>
                 </div>
               </div>
@@ -710,7 +711,7 @@ export default function AdminPayoutsPage() {
               </div>
               <div className="flex justify-between">
                 <span className="text-slate-500">Properti Kos:</span>
-                <span className="font-semibold text-slate-900 dark:text-white">{selectedPayout.booking.property.name}</span>
+                <span className="font-semibold text-slate-900 dark:text-white">{selectedPayout.booking?.property?.name || "Tagihan Bulanan"}</span>
               </div>
               <div className="flex justify-between pt-1 border-t border-slate-200 dark:border-slate-700">
                 <span className="text-slate-500">Nominal Bersih yang Ditransfer:</span>
