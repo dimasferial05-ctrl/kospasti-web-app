@@ -8,11 +8,69 @@ export function isMidtransProduction(): boolean {
 }
 
 export function getMidtransServerKey(): string {
-  const key = process.env.MIDTRANS_SERVER_KEY;
+  const key = process.env.MIDTRANS_SERVER_KEY?.trim();
   if (!key) {
     throw new Error("MIDTRANS_SERVER_KEY belum dikonfigurasi di environment variables (.env).");
   }
   return key;
+}
+
+/**
+ * Memvalidasi kesesuaian kunci Midtrans dengan mode lingkungan (Sandbox vs Production)
+ * agar tidak terjadi kesalahan transaksi lintas lingkungan.
+ */
+export function validateMidtransConfig(): {
+  isProduction: boolean;
+  warnings: string[];
+} {
+  const isProduction = isMidtransProduction();
+  const serverKey = process.env.MIDTRANS_SERVER_KEY?.trim() || "";
+  const clientKey = getMidtransClientKey().trim();
+  const frontendIsProductionRaw = process.env.NEXT_PUBLIC_MIDTRANS_IS_PRODUCTION;
+  const warnings: string[] = [];
+
+  if (!serverKey) {
+    throw new Error("MIDTRANS_SERVER_KEY belum dikonfigurasi di environment variables (.env).");
+  }
+
+  // 1. Cegah penggunaan Sandbox key saat mode Production aktif
+  if (isProduction && serverKey.startsWith("SB-Mid-")) {
+    throw new Error(
+      "Konfigurasi Midtrans tidak valid: MIDTRANS_IS_PRODUCTION=true tetapi MIDTRANS_SERVER_KEY masih menggunakan kunci Sandbox (prefix SB-Mid-)."
+    );
+  }
+
+  if (isProduction && clientKey.startsWith("SB-Mid-")) {
+    throw new Error(
+      "Konfigurasi Midtrans tidak valid: MIDTRANS_IS_PRODUCTION=true tetapi NEXT_PUBLIC_MIDTRANS_CLIENT_KEY masih menggunakan kunci Sandbox (prefix SB-Mid-)."
+    );
+  }
+
+  // 2. Cegah penggunaan Production key saat mode Sandbox aktif
+  if (!isProduction && serverKey.startsWith("Mid-server-")) {
+    throw new Error(
+      "Konfigurasi Midtrans tidak valid: MIDTRANS_IS_PRODUCTION=false (Sandbox) tetapi MIDTRANS_SERVER_KEY menggunakan kunci Production (Mid-server-)."
+    );
+  }
+
+  if (!isProduction && clientKey.startsWith("Mid-client-")) {
+    warnings.push(
+      "MIDTRANS_IS_PRODUCTION=false tetapi NEXT_PUBLIC_MIDTRANS_CLIENT_KEY berawalan Mid-client- (pastikan bukan kunci Production)."
+    );
+  }
+
+  // 3. Cegah ketidaksinkronan flag backend vs frontend jika keduanya diset
+  if (
+    typeof frontendIsProductionRaw === "string" &&
+    frontendIsProductionRaw.trim() !== "" &&
+    (frontendIsProductionRaw === "true") !== isProduction
+  ) {
+    throw new Error(
+      "Konfigurasi Midtrans tidak sinkron: MIDTRANS_IS_PRODUCTION dan NEXT_PUBLIC_MIDTRANS_IS_PRODUCTION harus memiliki nilai yang sama."
+    );
+  }
+
+  return { isProduction, warnings };
 }
 
 export function getMidtransClientKey(): string {
@@ -67,6 +125,7 @@ export interface SnapTransactionResponse {
 export async function createSnapTransaction(
   params: CreateSnapTransactionParams
 ): Promise<SnapTransactionResponse> {
+  validateMidtransConfig();
   const serverKey = getMidtransServerKey();
   const snapUrl = getMidtransSnapUrl();
 
