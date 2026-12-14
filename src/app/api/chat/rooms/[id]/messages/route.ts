@@ -1,6 +1,8 @@
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { getChatActorFromRequest, maskContactName } from "@/lib/chat-auth";
+import { getBookingContextForRoom } from "@/lib/chat-context";
+import { saveUploadedFile, detectMediaType } from "@/lib/upload";
 
 /**
  * GET /api/chat/rooms/[id]/messages
@@ -11,7 +13,11 @@ export async function GET(
   props: { params: Promise<{ id: string }> }
 ) {
   try {
-    const actor = await getChatActorFromRequest(request);
+    const roleParam = request.nextUrl.searchParams.get("role")?.toUpperCase();
+    const preferredRole =
+      roleParam === "USER" || roleParam === "OWNER" ? roleParam : undefined;
+
+    const actor = await getChatActorFromRequest(request, preferredRole);
     if (!actor) {
       return NextResponse.json(
         { success: false, error: "Unauthorized: Silakan login terlebih dahulu untuk mengakses pesan." },
@@ -58,7 +64,6 @@ export async function GET(
       );
     }
 
-    // Pastikan requester adalah partisipan dalam ruang obrolan ini
     const isUserParticipant = actor.type === "USER" && room.user_id === actor.id;
     const isOwnerParticipant = actor.type === "OWNER" && room.owner_id === actor.id;
 
@@ -69,15 +74,13 @@ export async function GET(
       );
     }
 
-    // Ambil semua pesan
     const messages = await prisma.chatMessage.findMany({
       where: { room_id: roomId },
       orderBy: { created_at: "asc" },
     });
 
-    // Tandai pesan lawan bicara yang belum dibaca menjadi dibaca
-    const opponentType = actor.type === "USER" ? "OWNER" : "USER";
     const now = new Date();
+    const opponentType = isUserParticipant ? "OWNER" : "USER";
 
     await prisma.chatMessage.updateMany({
       where: {
@@ -91,7 +94,6 @@ export async function GET(
       },
     });
 
-    // Reset unread count penonton di ChatRoom
     if (actor.type === "USER" && room.user_unread_count > 0) {
       await prisma.chatRoom.update({
         where: { id: roomId },
@@ -104,12 +106,16 @@ export async function GET(
       });
     }
 
-    // Format metadata lawan bicara dengan masking privasi
     const otherPartyName = isUserParticipant
       ? maskContactName(room.owner.name, "OWNER", room.property.name)
       : maskContactName(room.user.name, "USER");
 
     const otherPartyAvatar = isUserParticipant ? room.owner.avatar_url : room.user.avatar;
+    const bookingContext = await getBookingContextForRoom(
+      room.user_id,
+      room.property_id,
+      room.booking_id
+    );
 
     return NextResponse.json({
       success: true,
@@ -122,7 +128,10 @@ export async function GET(
         other_party_name: otherPartyName,
         other_party_avatar: otherPartyAvatar,
         other_party_is_verified: !isUserParticipant ? Boolean(room.user.is_identity_verified) : true,
+        chat_tier: bookingContext ? "VERIFIED_TENANT" : "PRE_BOOKING_INQUIRY",
+        booking_context: bookingContext,
         current_actor_type: actor.type,
+        current_actor_id: actor.id,
       },
       messages: messages.map((m) => ({
         id: m.id,
@@ -130,7 +139,10 @@ export async function GET(
         sender_type: m.sender_type,
         sender_id: m.sender_id,
         content: m.content,
+        attachment_url: m.attachment_url ?? null,
+        attachment_type: m.attachment_type ?? null,
         is_read: m.is_read,
+        read_at: m.read_at ?? null,
         created_at: m.created_at,
         is_self: m.sender_id === actor.id,
       })),
@@ -146,14 +158,18 @@ export async function GET(
 
 /**
  * POST /api/chat/rooms/[id]/messages
- * Mengirim pesan baru ke ruang obrolan
+ * Mengirim pesan teks dan/atau lampiran foto ke ruang obrolan
  */
 export async function POST(
   request: NextRequest,
   props: { params: Promise<{ id: string }> }
 ) {
   try {
-    const actor = await getChatActorFromRequest(request);
+    const roleParam = request.nextUrl.searchParams.get("role")?.toUpperCase();
+    const preferredRole =
+      roleParam === "USER" || roleParam === "OWNER" ? roleParam : undefined;
+
+    const actor = await getChatActorFromRequest(request, preferredRole);
     if (!actor) {
       return NextResponse.json(
         { success: false, error: "Unauthorized: Silakan login terlebih dahulu untuk mengirim pesan." },
@@ -177,7 +193,6 @@ export async function POST(
       );
     }
 
-    // Pastikan requester adalah partisipan
     const isUserParticipant = actor.type === "USER" && room.user_id === actor.id;
     const isOwnerParticipant = actor.type === "OWNER" && room.owner_id === actor.id;
 
@@ -188,12 +203,26 @@ export async function POST(
       );
     }
 
-    const body = await request.json().catch(() => ({}));
-    const rawContent = typeof body?.content === "string" ? body.content.trim() : "";
+    let rawContent = "";
+    let attachmentFile: File | null = null;
+    const contentType = request.headers.get("content-type") || "";
 
-    if (!rawContent) {
+    if (contentType.includes("multipart/form-data")) {
+      const formData = await request.formData();
+      const contentField = formData.get("content");
+      rawContent = typeof contentField === "string" ? contentField.trim() : "";
+      const fileField = formData.get("attachment");
+      if (fileField instanceof File && fileField.size > 0) {
+        attachmentFile = fileField;
+      }
+    } else {
+      const body = await request.json().catch(() => ({}));
+      rawContent = typeof body?.content === "string" ? body.content.trim() : "";
+    }
+
+    if (!rawContent && !attachmentFile) {
       return NextResponse.json(
-        { success: false, error: "Pesan tidak boleh kosong." },
+        { success: false, error: "Pesan atau lampiran foto tidak boleh kosong." },
         { status: 400 }
       );
     }
@@ -205,9 +234,28 @@ export async function POST(
       );
     }
 
-    const now = new Date();
+    let attachmentUrl: string | null = null;
+    let attachmentType: string | null = null;
 
-    // Buat pesan baru & perbarui metadata room
+    if (attachmentFile) {
+      const mediaType = detectMediaType(attachmentFile.type, attachmentFile.name);
+      if (mediaType !== "IMAGE" || (attachmentFile.type && !attachmentFile.type.startsWith("image/"))) {
+        return NextResponse.json(
+          { success: false, error: "Lampiran chat hanya mendukung format gambar (JPG, PNG, atau WEBP)." },
+          { status: 400 }
+        );
+      }
+
+      const uploaded = await saveUploadedFile(attachmentFile, "chat");
+      attachmentUrl = uploaded.url;
+      attachmentType = "IMAGE";
+    }
+
+    const now = new Date();
+    const previewText = rawContent
+      ? rawContent.substring(0, 100)
+      : "📷 Mengirim lampiran foto";
+
     const [newMessage] = await prisma.$transaction([
       prisma.chatMessage.create({
         data: {
@@ -215,6 +263,8 @@ export async function POST(
           sender_type: actor.type,
           sender_id: actor.id,
           content: rawContent,
+          attachment_url: attachmentUrl,
+          attachment_type: attachmentType,
           is_read: false,
           created_at: now,
         },
@@ -223,7 +273,7 @@ export async function POST(
         where: { id: roomId },
         data: {
           last_message_at: now,
-          last_message_preview: rawContent.substring(0, 100),
+          last_message_preview: previewText,
           ...(actor.type === "USER"
             ? { owner_unread_count: { increment: 1 } }
             : { user_unread_count: { increment: 1 } }),
@@ -237,7 +287,10 @@ export async function POST(
       sender_type: newMessage.sender_type,
       sender_id: newMessage.sender_id,
       content: newMessage.content,
+      attachment_url: newMessage.attachment_url ?? null,
+      attachment_type: newMessage.attachment_type ?? null,
       is_read: newMessage.is_read,
+      read_at: newMessage.read_at ?? null,
       created_at: newMessage.created_at,
       is_self: true,
     };
@@ -249,10 +302,10 @@ export async function POST(
       },
       { status: 201 }
     );
-  } catch (error) {
+  } catch (error: any) {
     console.error("Gagal mengirim pesan chat:", error);
     return NextResponse.json(
-      { success: false, error: "Terjadi kesalahan internal pada server saat mengirim pesan." },
+      { success: false, error: error?.message || "Terjadi kesalahan internal pada server saat mengirim pesan." },
       { status: 500 }
     );
   }
