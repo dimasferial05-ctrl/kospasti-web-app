@@ -72,7 +72,7 @@ export async function POST(
       );
     }
 
-    if (booking.user_id && booking.user_id !== payload.userId) {
+    if (!booking.user_id || booking.user_id !== payload.userId) {
       return NextResponse.json(
         {
           success: false,
@@ -118,6 +118,16 @@ export async function POST(
       }
     }
 
+    if (rentPrice <= 0) {
+      return NextResponse.json(
+        {
+          success: false,
+          error: "Tarif sewa pesanan tidak valid. Silakan hubungi pemilik kos atau admin.",
+        },
+        { status: 400 }
+      );
+    }
+
     const isRenewal = Boolean(booking.is_renewal);
     const financials = calculateBookingFinancials({
       rentPrice,
@@ -136,13 +146,14 @@ export async function POST(
     const roomName = booking.room_type?.name ? ` - ${booking.room_type.name}` : "";
 
     // Buat order_id unik per sesi transaksi agar pengguna bisa mengganti metode pembayaran tanpa terkunci
-    const midtransOrderId = `${booking.id}__${Date.now().toString(36)}`;
+    const timestamp36 = Date.now().toString(36);
+    const midtransOrderId = `${booking.id}__${timestamp36}`;
 
     const itemDetails = [
       {
         id: `RENT-${booking.id.slice(0, 10)}`,
         name: `Sewa ${propertyName}${roomName}`.substring(0, 50),
-        price: rentPrice,
+        price: financials.rentPrice,
         quantity: 1,
       },
       {
@@ -175,11 +186,12 @@ export async function POST(
       expiryMinutes: 60 * 24, // 24 jam batas bayar
     });
 
-    // Simpan snap_token dan snapshot finansial di database
+    // Simpan snap_token, latest_order_id, dan snapshot finansial di database
     await prisma.booking.update({
       where: { id: cleanId },
       data: {
         snap_token: snapResult.token,
+        latest_order_id: midtransOrderId,
         amount: financials.rentPrice,
         service_fee: financials.serviceFee,
         commission_rate: financials.commissionRate,
@@ -194,17 +206,24 @@ export async function POST(
         token: snapResult.token,
         redirect_url: snapResult.redirect_url,
         clientKey: getMidtransClientKey(),
+        orderId: midtransOrderId,
       },
       { status: 200 }
     );
   } catch (error) {
     console.error("Gagal membuat Midtrans Snap token:", error);
-    const message =
-      error instanceof Error ? error.message : "Gagal memproses pembayaran via gateway";
+    const rawMessage = error instanceof Error ? error.message : "";
+    const isSafeGatewayMessage =
+      rawMessage.startsWith("Midtrans API Error") ||
+      rawMessage.startsWith("Konfigurasi Midtrans") ||
+      rawMessage.startsWith("MIDTRANS_SERVER_KEY");
+
     return NextResponse.json(
       {
         success: false,
-        error: message,
+        error: isSafeGatewayMessage
+          ? rawMessage
+          : "Gagal memproses pembayaran via gateway",
       },
       { status: 500 }
     );
