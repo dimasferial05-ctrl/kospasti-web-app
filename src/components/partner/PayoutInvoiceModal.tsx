@@ -24,6 +24,7 @@ export interface PayoutInvoiceModalProps {
     id: string;
     booking_id?: string | null;
     invoice_id?: string | null;
+    payout_type?: string;
     amount: number;
     gross_amount?: number;
     platform_fee?: number;
@@ -47,7 +48,7 @@ export interface PayoutInvoiceModalProps {
         id?: string;
         name?: string;
       };
-    };
+    } | null;
   } | null;
   partnerName?: string;
 }
@@ -85,19 +86,26 @@ export function PayoutInvoiceModal({
     });
   };
 
-  // Safe parsing for calculations with fallback
+  // Safe parsing for calculations with fallback (menghormati platform_fee === 0 pada renewal)
+  const hasExplicitBreakdown =
+    (payout.gross_amount ?? 0) > 0 && (payout.net_amount ?? 0) > 0;
+  const isRenewal = payout.payout_type === "MONTHLY_RENEWAL";
   const gross =
     payout.gross_amount && payout.gross_amount > 0
       ? payout.gross_amount
       : payout.amount || 0;
-  const fee =
-    payout.platform_fee && payout.platform_fee > 0
-      ? payout.platform_fee
-      : Math.round(gross * 0.03);
+  const fee = hasExplicitBreakdown
+    ? payout.platform_fee ?? 0
+    : isRenewal
+    ? 0
+    : payout.platform_fee && payout.platform_fee > 0
+    ? payout.platform_fee
+    : Math.round(gross * 0.05);
   const net =
     payout.net_amount && payout.net_amount > 0
       ? payout.net_amount
       : Math.max(0, gross - fee);
+  const commissionPct = gross > 0 ? Math.round((fee / gross) * 100) : 0;
 
   // Parsing snapshot rekening
   let accountInfo: { bank_name?: string; account_number?: string; account_holder?: string } | null = null;
@@ -253,7 +261,7 @@ export function PayoutInvoiceModal({
               <div className="flex items-center justify-between text-indigo-700 dark:text-indigo-400 bg-indigo-50/50 dark:bg-indigo-950/30 p-2 rounded-lg">
                 <div className="flex items-center gap-1">
                   <Percent className="w-3.5 h-3.5" />
-                  <span>Potongan Komisi Platform KosPasti (3%)</span>
+                  <span>Potongan Komisi Platform KosPasti ({commissionPct}%)</span>
                 </div>
                 <span className="font-semibold">- {formatRupiah(fee)}</span>
               </div>

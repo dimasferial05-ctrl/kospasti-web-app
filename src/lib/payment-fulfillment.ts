@@ -3,7 +3,11 @@ import { prisma } from "@/lib/prisma";
 import { sendWhatsAppMessage } from "@/lib/whatsapp";
 import { sendBookingReceiptEmail } from "@/lib/email";
 import { createInAppNotification } from "@/lib/notifications";
-import { calculatePlatformCommission } from "@/lib/midtrans";
+import {
+  calculatePlatformCommission,
+  INITIAL_COMMISSION_RATE,
+  RENEWAL_COMMISSION_RATE,
+} from "@/lib/midtrans";
 
 export interface FulfillPaidBookingParams {
   bookingId: string;
@@ -26,7 +30,7 @@ export interface FulfillPaidBookingResult {
  * - Memastikan sifat idempoten (tidak memproses ulang jika sudah PAID)
  * - Mengupdate status booking, payment_method, dan paid_at
  * - Mengurangi stok kamar kosong (Property & RoomType) secara aman
- * - Mencatat komisi platform (Take Rate 3%) pada entitas Payout
+ * - Mencatat komisi platform (5% booking awal / 0% perpanjangan) pada entitas Payout
  * - Mengirimkan notifikasi In-App, WhatsApp, Magic Link pemilik, dan Email tanda terima
  */
 export async function fulfillPaidBooking({
@@ -77,7 +81,14 @@ export async function fulfillPaidBooking({
     booking.amount ??
     0;
 
-  const commission = calculatePlatformCommission(rentPrice);
+  const isRenewal = Boolean(booking.is_renewal);
+  const effectiveRate = isRenewal
+    ? RENEWAL_COMMISSION_RATE
+    : typeof booking.commission_rate === "number"
+    ? booking.commission_rate
+    : INITIAL_COMMISSION_RATE;
+  const commission = calculatePlatformCommission(rentPrice, effectiveRate);
+  const payoutType = isRenewal ? "MONTHLY_RENEWAL" : "INITIAL_BOOKING";
   const owner = booking.property?.owner;
 
   // 3. Jalankan pembaruan data secara atomik di dalam Database Transaction
@@ -85,7 +96,7 @@ export async function fulfillPaidBooking({
 
   try {
     updatedBooking = await prisma.$transaction(async (tx) => {
-      // a. Update status booking
+      // a. Update status booking & snapshot komisi
       const updated = await tx.booking.update({
         where: { id: cleanId },
         data: {
@@ -93,6 +104,9 @@ export async function fulfillPaidBooking({
           payment_method: paymentMethod || "MIDTRANS",
           payment_gateway_ref: paymentGatewayRef || null,
           paid_at: paidAt,
+          commission_rate: effectiveRate,
+          commission_amount: commission.platformFee,
+          net_owner_amount: commission.netAmount,
         },
       });
 
@@ -127,6 +141,7 @@ export async function fulfillPaidBooking({
         await tx.payout.upsert({
           where: { booking_id: cleanId },
           update: {
+            payout_type: payoutType,
             amount: commission.netAmount,
             gross_amount: commission.grossAmount,
             platform_fee: commission.platformFee,
@@ -135,6 +150,7 @@ export async function fulfillPaidBooking({
           create: {
             booking_id: cleanId,
             owner_id: owner.id,
+            payout_type: payoutType,
             amount: commission.netAmount,
             gross_amount: commission.grossAmount,
             platform_fee: commission.platformFee,

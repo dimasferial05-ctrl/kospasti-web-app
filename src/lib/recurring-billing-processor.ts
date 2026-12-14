@@ -1,8 +1,7 @@
 import { prisma } from "@/lib/prisma";
 import {
-  calculatePlatformCommission,
+  calculateBookingFinancials,
   createSnapTransaction,
-  DEFAULT_TAKE_RATE,
   SERVICE_FEE,
 } from "@/lib/midtrans";
 import { sendWhatsAppMessage } from "@/lib/whatsapp";
@@ -87,17 +86,19 @@ export async function generateMonthlyInvoices(
           continue;
         }
 
-        // Hitung tarif sewa dan komisi platform (3%)
+        // Hitung tarif sewa & komisi perpanjangan bulan ke-2+ (komisi 0%, fee layanan Rp5.000)
         const rentAmount =
           booking.room_type?.price_per_month ??
           booking.property.price_per_month ??
           booking.amount;
-        const commission = calculatePlatformCommission(
-          rentAmount,
-          DEFAULT_TAKE_RATE
-        );
-        const serviceFee = SERVICE_FEE || 5000;
-        const totalAmount = rentAmount + serviceFee;
+        const financials = calculateBookingFinancials({
+          rentPrice: rentAmount,
+          isRenewal: true,
+          securityDeposit: 0,
+          serviceFee: SERVICE_FEE,
+        });
+        const serviceFee = financials.serviceFee;
+        const totalAmount = financials.totalTenantAmount;
 
         // Buat nomor invoice unik
         const datePrefix = new Date(referenceDate)
@@ -161,11 +162,11 @@ export async function generateMonthlyInvoices(
             month_period: nextPeriod,
             billing_date: referenceDate,
             due_date: nextDueDate,
-            amount: rentAmount,
-            platform_fee: commission.platformFee,
+            amount: financials.rentPrice,
+            platform_fee: financials.commissionAmount,
             service_fee: serviceFee,
             total_amount: totalAmount,
-            net_owner_amount: commission.netAmount,
+            net_owner_amount: financials.netOwnerAmount,
             status: "PENDING",
             snap_token: snapToken,
             snap_redirect_url: snapRedirectUrl,

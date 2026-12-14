@@ -3,6 +3,7 @@ import { cookies } from "next/headers";
 import { prisma } from "@/lib/prisma";
 import { verifyUserToken } from "@/lib/auth";
 import {
+  calculateBookingFinancials,
   createSnapTransaction,
   SERVICE_FEE,
   getMidtransClientKey,
@@ -117,9 +118,20 @@ export async function POST(
       }
     }
 
-    const serviceFee = booking.service_fee || SERVICE_FEE;
-    const securityDeposit = booking.security_deposit || 0;
-    const grossAmount = rentPrice + serviceFee + securityDeposit;
+    const isRenewal = Boolean(booking.is_renewal);
+    const financials = calculateBookingFinancials({
+      rentPrice,
+      isRenewal,
+      securityDeposit: booking.security_deposit || 0,
+      serviceFee: booking.service_fee || SERVICE_FEE,
+      customCommissionRate:
+        !isRenewal && typeof booking.commission_rate === "number"
+          ? booking.commission_rate
+          : undefined,
+    });
+    const serviceFee = financials.serviceFee;
+    const securityDeposit = financials.securityDeposit;
+    const grossAmount = financials.totalTenantAmount;
     const propertyName = booking.property?.name || "Kamar Kos";
     const roomName = booking.room_type?.name ? ` - ${booking.room_type.name}` : "";
 
@@ -163,13 +175,16 @@ export async function POST(
       expiryMinutes: 60 * 24, // 24 jam batas bayar
     });
 
-    // Simpan snap_token dan nominal di database
+    // Simpan snap_token dan snapshot finansial di database
     await prisma.booking.update({
       where: { id: cleanId },
       data: {
         snap_token: snapResult.token,
-        amount: rentPrice,
-        service_fee: serviceFee,
+        amount: financials.rentPrice,
+        service_fee: financials.serviceFee,
+        commission_rate: financials.commissionRate,
+        commission_amount: financials.commissionAmount,
+        net_owner_amount: financials.netOwnerAmount,
       },
     });
 
