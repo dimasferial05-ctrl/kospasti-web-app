@@ -1,8 +1,12 @@
+import path from "path";
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { getChatActorFromRequest, maskContactName } from "@/lib/chat-auth";
 import { getBookingContextForRoom } from "@/lib/chat-context";
-import { saveUploadedFile, detectMediaType } from "@/lib/upload";
+import { saveUploadedFile, MAX_FILE_SIZE } from "@/lib/upload";
+
+const ALLOWED_CHAT_IMAGE_MIMES = new Set(["image/jpeg", "image/jpg", "image/png", "image/webp"]);
+const ALLOWED_CHAT_IMAGE_EXTS = new Set([".jpg", ".jpeg", ".png", ".webp"]);
 
 /**
  * GET /api/chat/rooms/[id]/messages
@@ -238,8 +242,19 @@ export async function POST(
     let attachmentType: string | null = null;
 
     if (attachmentFile) {
-      const mediaType = detectMediaType(attachmentFile.type, attachmentFile.name);
-      if (mediaType !== "IMAGE" || (attachmentFile.type && !attachmentFile.type.startsWith("image/"))) {
+      if (attachmentFile.size > MAX_FILE_SIZE) {
+        return NextResponse.json(
+          { success: false, error: "Ukuran lampiran foto maksimal 10 MB." },
+          { status: 400 }
+        );
+      }
+
+      const mime = (attachmentFile.type || "").toLowerCase();
+      const ext = path.extname(attachmentFile.name || "").toLowerCase();
+      const isValidMime = mime ? ALLOWED_CHAT_IMAGE_MIMES.has(mime) : false;
+      const isValidExt = ext ? ALLOWED_CHAT_IMAGE_EXTS.has(ext) : true;
+
+      if (!isValidMime || !isValidExt) {
         return NextResponse.json(
           { success: false, error: "Lampiran chat hanya mendukung format gambar (JPG, PNG, atau WEBP)." },
           { status: 400 }
@@ -302,10 +317,10 @@ export async function POST(
       },
       { status: 201 }
     );
-  } catch (error: any) {
+  } catch (error) {
     console.error("Gagal mengirim pesan chat:", error);
     return NextResponse.json(
-      { success: false, error: error?.message || "Terjadi kesalahan internal pada server saat mengirim pesan." },
+      { success: false, error: "Terjadi kesalahan internal pada server saat mengirim pesan." },
       { status: 500 }
     );
   }

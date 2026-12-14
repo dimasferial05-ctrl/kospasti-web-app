@@ -24,6 +24,7 @@ vi.mock("@/lib/prisma", () => ({
     },
     booking: {
       findFirst: vi.fn(),
+      findMany: vi.fn(),
     },
     chatRoom: {
       findMany: vi.fn(),
@@ -40,6 +41,7 @@ vi.mock("@/lib/prisma", () => ({
 }));
 
 vi.mock("@/lib/upload", () => ({
+  MAX_FILE_SIZE: 10 * 1024 * 1024,
   detectMediaType: vi.fn((mimeType?: string) =>
     mimeType && mimeType.startsWith("image/") ? "IMAGE" : "VIDEO"
   ),
@@ -128,13 +130,17 @@ describe("Supabase Realtime Postgres Changes, RLS & Chat Enhancements (#462)", (
         },
       ]);
 
-      (prisma.booking.findFirst as any).mockResolvedValue({
-        id: "bkg-1",
-        status: "APPROVED",
-        move_in_date: new Date("2026-12-01"),
-        room_type: { name: "AC Kamar Mandi Dalam" },
-        room_unit: { unit_number: "101", floor: 1 },
-      });
+      (prisma.booking.findMany as any).mockResolvedValue([
+        {
+          id: "bkg-1",
+          user_id: "user-1",
+          property_id: "prop-1",
+          status: "APPROVED",
+          move_in_date: new Date("2026-12-01"),
+          room_type: { name: "AC Kamar Mandi Dalam" },
+          room_unit: { unit_number: "101", floor: 1 },
+        },
+      ]);
 
       const req = new NextRequest("http://localhost:3000/api/chat/rooms?role=OWNER");
       const res = await getRooms(req);
@@ -256,6 +262,36 @@ describe("Supabase Realtime Postgres Changes, RLS & Chat Enhancements (#462)", (
       const res = await sendMessage(req, { params: Promise.resolve({ id: "room-1" }) });
       expect(res.status).toBe(400);
     });
+
+    it("Menolak berkas gambar SVG (non-JPG/PNG/WEBP) dengan status 400", async () => {
+      vi.spyOn(chatAuth, "getChatActorFromRequest").mockResolvedValue({
+        type: "USER",
+        id: "user-1",
+        name: "Budi",
+      });
+
+      (prisma.chatRoom.findUnique as any).mockResolvedValue({
+        id: "room-1",
+        user_id: "user-1",
+        owner_id: "owner-1",
+        property: { id: "prop-1", name: "Bumi Rafka Kost" },
+      });
+
+      const formData = new FormData();
+      formData.append("content", "Lampiran SVG");
+      formData.append(
+        "attachment",
+        new File(["<svg></svg>"], "malicious.svg", { type: "image/svg+xml" })
+      );
+
+      const req = new NextRequest("http://localhost:3000/api/chat/rooms/room-1/messages", {
+        method: "POST",
+        body: formData,
+      });
+
+      const res = await sendMessage(req, { params: Promise.resolve({ id: "room-1" }) });
+      expect(res.status).toBe(400);
+    });
   });
 
   describe("4. Endpoint Mark-As-Read Real-Time (PATCH /api/chat/rooms/[id]/read)", () => {
@@ -327,8 +363,9 @@ describe("Supabase Realtime Postgres Changes, RLS & Chat Enhancements (#462)", (
       expect(sql).toContain('ALTER TABLE "ChatMessage" REPLICA IDENTITY FULL');
       expect(sql).toContain('ALTER TABLE "ChatRoom" REPLICA IDENTITY FULL');
       expect(sql).toContain("ALTER PUBLICATION supabase_realtime ADD TABLE");
-      expect(sql).toContain('ALTER TABLE "ChatRoom" ENABLE ROW LEVEL SECURITY');
-      expect(sql).toContain('ALTER TABLE "ChatMessage" ENABLE ROW LEVEL SECURITY');
+      expect(sql).toContain("ENABLE ROW LEVEL SECURITY");
+      expect(sql).toContain("REVOKE ALL ON ALL TABLES IN SCHEMA public FROM anon, authenticated");
+      expect(sql).toContain('GRANT SELECT ON TABLE public."ChatRoom", public."ChatMessage" TO authenticated');
       expect(sql).toContain("app_actor_type");
       expect(sql).toContain("app_actor_id");
     });

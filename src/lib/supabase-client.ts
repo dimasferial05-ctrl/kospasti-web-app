@@ -1,15 +1,7 @@
 import { createClient, SupabaseClient, RealtimeChannel } from "@supabase/supabase-js";
 
 let browserClient: SupabaseClient | null = null;
-
-interface CachedRealtimeAuth {
-  token: string | null;
-  rlsEnabled: boolean;
-  actor: { type: "USER" | "OWNER"; id: string } | null;
-  expiresAt: number;
-}
-
-const realtimeAuthCache = new Map<string, CachedRealtimeAuth>();
+const REALTIME_TOKEN_REFRESH_MS = 90 * 60 * 1000; // Refresh token sebelum kedaluwarsa 2 jam
 
 export interface RealtimeChatMessage {
   id: string;
@@ -73,6 +65,7 @@ export function getSupabaseBrowserClient(): SupabaseClient | null {
 /**
  * Mengambil JWT Realtime dari backend dan mengautentikasi koneksi WebSocket Supabase (`setAuth`)
  * agar kebijakan Row Level Security (RLS) pada tabel ChatRoom & ChatMessage terpenuhi.
+ * Selalu mengambil token baru dari server agar pergantian akun SPA tidak memakai identitas lama.
  */
 export async function ensureSupabaseRealtimeAuth(
   preferredRole?: "USER" | "OWNER"
@@ -82,18 +75,9 @@ export async function ensureSupabaseRealtimeAuth(
     return { rlsEnabled: false, actor: null };
   }
 
-  const cacheKey = preferredRole || "DEFAULT";
-  const cached = realtimeAuthCache.get(cacheKey);
-  if (cached && cached.expiresAt > Date.now()) {
-    if (cached.token) {
-      await client.realtime.setAuth(cached.token);
-    }
-    return { rlsEnabled: cached.rlsEnabled, actor: cached.actor };
-  }
-
   try {
     const query = preferredRole ? `?role=${preferredRole}` : "";
-    const res = await fetch(`/api/chat/realtime-token${query}`);
+    const res = await fetch(`/api/chat/realtime-token${query}`, { cache: "no-store" });
     if (!res.ok) {
       return { rlsEnabled: false, actor: null };
     }
@@ -106,13 +90,6 @@ export async function ensureSupabaseRealtimeAuth(
     if (token) {
       await client.realtime.setAuth(token);
     }
-
-    realtimeAuthCache.set(cacheKey, {
-      token,
-      rlsEnabled,
-      actor,
-      expiresAt: Date.now() + 90 * 60 * 1000, // 90 menit (token berlaku 2 jam)
-    });
 
     return { rlsEnabled, actor };
   } catch (err) {
@@ -143,6 +120,7 @@ export function subscribeToChatRoom(options: SubscribeToChatRoomOptions): () => 
 
   let isDisposed = false;
   let activeChannel: RealtimeChannel | null = null;
+  let refreshTimer: ReturnType<typeof setInterval> | null = null;
 
   onStatusChange?.("CONNECTING");
 
@@ -150,6 +128,14 @@ export function subscribeToChatRoom(options: SubscribeToChatRoomOptions): () => 
     try {
       const authState = await ensureSupabaseRealtimeAuth(preferredRole);
       if (isDisposed) return;
+
+      if (authState.rlsEnabled) {
+        refreshTimer = setInterval(() => {
+          if (!isDisposed) {
+            void ensureSupabaseRealtimeAuth(preferredRole);
+          }
+        }, REALTIME_TOKEN_REFRESH_MS);
+      }
 
       const channelName = `room:chat_${roomId}`;
       const channel = client.channel(channelName);
@@ -187,12 +173,15 @@ export function subscribeToChatRoom(options: SubscribeToChatRoomOptions): () => 
         }
       );
 
-      // 3. Fallback Broadcast (digunakan jika SUPABASE_JWT_SECRET / Postgres Changes belum aktif)
-      channel.on("broadcast", { event: "new_message" }, (event) => {
-        if (event?.payload) {
-          onMessageInsert(event.payload as RealtimeChatMessage);
-        }
-      });
+      // 3. Fallback Broadcast hanya didaftarkan jika RLS/JWT belum aktif
+      //    untuk mencegah injeksi pesan palsu saat mode LIVE + RLS aktif.
+      if (!authState.rlsEnabled) {
+        channel.on("broadcast", { event: "new_message" }, (event) => {
+          if (event?.payload) {
+            onMessageInsert(event.payload as RealtimeChatMessage);
+          }
+        });
+      }
 
       // 4. Typing Indicator (ephemeral broadcast tanpa membebani DB)
       channel.on("broadcast", { event: "typing" }, (event) => {
@@ -219,6 +208,9 @@ export function subscribeToChatRoom(options: SubscribeToChatRoomOptions): () => 
 
   return () => {
     isDisposed = true;
+    if (refreshTimer) {
+      clearInterval(refreshTimer);
+    }
     if (activeChannel) {
       try {
         client.removeChannel(activeChannel);
@@ -244,12 +236,21 @@ export function subscribeToUserChatRooms(params: {
 
   let isDisposed = false;
   let activeChannel: RealtimeChannel | null = null;
+  let refreshTimer: ReturnType<typeof setInterval> | null = null;
   const filterColumn = params.actorType === "USER" ? "user_id" : "owner_id";
 
   void (async () => {
     try {
-      await ensureSupabaseRealtimeAuth(params.actorType);
+      const authState = await ensureSupabaseRealtimeAuth(params.actorType);
       if (isDisposed) return;
+
+      if (authState.rlsEnabled) {
+        refreshTimer = setInterval(() => {
+          if (!isDisposed) {
+            void ensureSupabaseRealtimeAuth(params.actorType);
+          }
+        }, REALTIME_TOKEN_REFRESH_MS);
+      }
 
       const channel = client.channel(`rooms:${params.actorType}:${params.actorId}`);
       activeChannel = channel;
@@ -277,6 +278,9 @@ export function subscribeToUserChatRooms(params: {
 
   return () => {
     isDisposed = true;
+    if (refreshTimer) {
+      clearInterval(refreshTimer);
+    }
     if (activeChannel) {
       try {
         client.removeChannel(activeChannel);

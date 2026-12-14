@@ -207,10 +207,10 @@ export default function PropertyDetailClient({ initialProperty }: PropertyDetail
       } else if (data.is_own_property) {
         router.push(data.redirect_url || "/partner/dashboard/chats");
       } else {
-        console.error(data.error || "Gagal membuka ruang obrolan.");
+        alert(data.error || "Gagal membuka ruang obrolan.");
       }
     } catch {
-      console.error("Terjadi kesalahan saat menghubungkan ke obrolan.");
+      alert("Terjadi kesalahan saat menghubungkan ke obrolan.");
     } finally {
       setIsOpeningChat(false);
     }

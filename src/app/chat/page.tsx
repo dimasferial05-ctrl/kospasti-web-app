@@ -1,9 +1,11 @@
 "use client";
 
-import { useState, useEffect } from "react";
+import { useState, useEffect, useCallback } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { MessageSquare, Loader2, Building, ShieldCheck, ArrowRight, User } from "lucide-react";
+import { MessageSquare, Loader2, Building, ArrowRight } from "lucide-react";
+import { subscribeToUserChatRooms } from "@/lib/supabase-client";
+import { ChatBookingBadge, ChatBookingContextView } from "@/components/chat/ChatPrimitives";
 
 interface ChatRoomItem {
   id: string;
@@ -13,6 +15,8 @@ interface ChatRoomItem {
   property_price: number;
   other_party_name: string;
   other_party_avatar: string | null;
+  chat_tier?: "VERIFIED_TENANT" | "PRE_BOOKING_INQUIRY";
+  booking_context?: ChatBookingContextView | null;
   last_message_at: string;
   last_message_preview: string | null;
   unread_count: number;
@@ -22,32 +26,84 @@ interface ChatRoomItem {
 export default function StudentChatListPage() {
   const router = useRouter();
   const [rooms, setRooms] = useState<ChatRoomItem[]>([]);
+  const [userId, setUserId] = useState<string | null>(null);
   const [isLoading, setIsLoading] = useState(true);
   const [errorMsg, setErrorMsg] = useState("");
 
-  useEffect(() => {
-    fetch("/api/chat/rooms")
-      .then((res) => {
+  const fetchRooms = useCallback(
+    async (silent = false) => {
+      if (!silent) setIsLoading(true);
+      try {
+        const res = await fetch("/api/chat/rooms?role=USER");
         if (res.status === 401) {
           router.push("/login?callbackUrl=/chat");
-          return null;
+          return;
         }
-        return res.json();
-      })
-      .then((data) => {
+        const data = await res.json();
         if (data && data.success) {
           setRooms(data.rooms || []);
-        } else if (data) {
+          if (data.actor?.id) {
+            setUserId(data.actor.id);
+          }
+        } else if (data && !silent) {
           setErrorMsg(data.error || "Gagal memuat daftar obrolan.");
         }
-      })
-      .catch(() => {
-        setErrorMsg("Gagal terhubung ke server chat.");
-      })
-      .finally(() => {
-        setIsLoading(false);
-      });
-  }, [router]);
+      } catch {
+        if (!silent) setErrorMsg("Gagal terhubung ke server chat.");
+      } finally {
+        if (!silent) setIsLoading(false);
+      }
+    },
+    [router]
+  );
+
+  useEffect(() => {
+    void fetchRooms();
+  }, [fetchRooms]);
+
+  useEffect(() => {
+    if (!userId) return;
+    const unsubscribe = subscribeToUserChatRooms({
+      actorType: "USER",
+      actorId: userId,
+      onRoomUpdate: (updated) => {
+        const updatedId = typeof updated.id === "string" ? updated.id : null;
+        if (!updatedId) return;
+
+        let found = false;
+        setRooms((prev) => {
+          const next = prev.map((r) => {
+            if (r.id !== updatedId) return r;
+            found = true;
+            return {
+              ...r,
+              last_message_preview:
+                typeof updated.last_message_preview === "string"
+                  ? updated.last_message_preview
+                  : r.last_message_preview,
+              last_message_at:
+                typeof updated.last_message_at === "string"
+                  ? updated.last_message_at
+                  : r.last_message_at,
+              unread_count:
+                typeof updated.user_unread_count === "number"
+                  ? updated.user_unread_count
+                  : r.unread_count,
+            };
+          });
+          return [...next].sort(
+            (a, b) =>
+              new Date(b.last_message_at).getTime() - new Date(a.last_message_at).getTime()
+          );
+        });
+
+        if (!found) {
+          void fetchRooms(true);
+        }
+      },
+    });
+    return () => unsubscribe();
+  }, [userId, fetchRooms]);
 
   const formatTime = (dateStr: string) => {
     try {
@@ -117,9 +173,15 @@ export default function StudentChatListPage() {
                       {room.other_party_name}
                     </h3>
                   </div>
-                  <p className="text-xs font-semibold text-emerald-600 dark:text-emerald-400 truncate mb-1">
-                    {room.property_name}
-                  </p>
+                  <div className="flex items-center gap-2 flex-wrap mb-1">
+                    <p className="text-xs font-semibold text-emerald-600 dark:text-emerald-400 truncate">
+                      {room.property_name}
+                    </p>
+                    <ChatBookingBadge
+                      chatTier={room.chat_tier}
+                      bookingContext={room.booking_context}
+                    />
+                  </div>
                   <p className="text-xs text-slate-500 dark:text-slate-400 truncate">
                     {room.last_message_preview || "Belum ada pesan"}
                   </p>

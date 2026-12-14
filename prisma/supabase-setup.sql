@@ -1,7 +1,7 @@
 -- =============================================================================
 -- KosPasti Supabase PostgreSQL Setup (PostGIS, Realtime Postgres Changes, & RLS)
 -- Bersifat idempoten: aman dijalankan berulang kali melalui SQL Editor Supabase
--- maupun via script `npx tsx prisma/apply-supabase-sql.ts`
+-- maupun via `npx prisma db execute --file prisma/supabase-setup.sql --schema prisma/schema.prisma`
 -- =============================================================================
 
 -- 1. Aktifkan ekstensi PostGIS sebagai fondasi single-database untuk komputasi geospasial
@@ -32,9 +32,28 @@ BEGIN
   END IF;
 END $$;
 
--- 4. Aktifkan Row Level Security (RLS) pada tabel ChatRoom dan ChatMessage
-ALTER TABLE "ChatRoom" ENABLE ROW LEVEL SECURITY;
-ALTER TABLE "ChatMessage" ENABLE ROW LEVEL SECURITY;
+-- 4. Aktifkan Row Level Security (RLS) pada seluruh tabel aplikasi di skema public
+--    agar tidak ada tabel yang terbuka lewat PostgREST anon/authenticated key.
+--    Prisma di server tetap dapat mengakses semua tabel melalui role `postgres`.
+DO $$
+DECLARE
+  tbl RECORD;
+BEGIN
+  FOR tbl IN
+    SELECT tablename
+    FROM pg_tables
+    WHERE schemaname = 'public'
+      AND tablename NOT IN ('spatial_ref_sys', 'geometry_columns', 'geography_columns')
+  LOOP
+    EXECUTE format('ALTER TABLE public.%I ENABLE ROW LEVEL SECURITY;', tbl.tablename);
+  END LOOP;
+END $$;
+
+-- 5. Cabut seluruh hak akses default anon & authenticated pada skema public,
+--    lalu berikan hanya hak SELECT pada ChatRoom & ChatMessage untuk role authenticated
+--    (dibutuhkan oleh Supabase Realtime postgres_changes yang terproteksi RLS).
+REVOKE ALL ON ALL TABLES IN SCHEMA public FROM anon, authenticated;
+GRANT SELECT ON TABLE public."ChatRoom", public."ChatMessage" TO authenticated;
 
 -- 5. Kebijakan RLS untuk ChatRoom:
 --    Hanya penyewa (USER) atau pemilik kos (OWNER) yang sesuai dengan klaim JWT Supabase

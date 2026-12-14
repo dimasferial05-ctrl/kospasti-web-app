@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { getChatActorFromRequest, maskContactName } from "@/lib/chat-auth";
-import { getBookingContextForRoom } from "@/lib/chat-context";
+import { getBookingContextForRoom, getBookingContextsForRooms } from "@/lib/chat-context";
 
 /**
  * GET /api/chat/rooms
@@ -59,41 +59,37 @@ export async function GET(request: NextRequest) {
       },
     });
 
+    // Batch-fetch konteks booking untuk menghindari N+1 query
+    const bookingContextMap = await getBookingContextsForRooms(rooms);
+
     // Format data dengan masking privasi & konteks booking terkait
-    const formattedRooms = await Promise.all(
-      rooms.map(async (room) => {
-        const isOwnerViewer = actor.type === "OWNER";
-        const otherPartyName = isOwnerViewer
-          ? maskContactName(room.user.name, "USER")
-          : maskContactName(room.owner.name, "OWNER", room.property.name);
+    const formattedRooms = rooms.map((room) => {
+      const isOwnerViewer = actor.type === "OWNER";
+      const otherPartyName = isOwnerViewer
+        ? maskContactName(room.user.name, "USER")
+        : maskContactName(room.owner.name, "OWNER", room.property.name);
 
-        const otherPartyAvatar = isOwnerViewer ? room.user.avatar : room.owner.avatar_url;
-        const unreadCount = isOwnerViewer ? room.owner_unread_count : room.user_unread_count;
+      const otherPartyAvatar = isOwnerViewer ? room.user.avatar : room.owner.avatar_url;
+      const unreadCount = isOwnerViewer ? room.owner_unread_count : room.user_unread_count;
+      const bookingContext = bookingContextMap.get(room.id) ?? null;
 
-        const bookingContext = await getBookingContextForRoom(
-          room.user_id,
-          room.property_id,
-          room.booking_id
-        );
-
-        return {
-          id: room.id,
-          property_id: room.property_id,
-          property_name: room.property.name,
-          property_image: room.property.image_url,
-          property_price: room.property.price_per_month,
-          other_party_name: otherPartyName,
-          other_party_avatar: otherPartyAvatar,
-          other_party_is_verified: isOwnerViewer ? Boolean(room.user.is_identity_verified) : true,
-          chat_tier: bookingContext ? "VERIFIED_TENANT" : "PRE_BOOKING_INQUIRY",
-          booking_context: bookingContext,
-          last_message_at: room.last_message_at,
-          last_message_preview: room.last_message_preview,
-          unread_count: unreadCount,
-          created_at: room.created_at,
-        };
-      })
-    );
+      return {
+        id: room.id,
+        property_id: room.property_id,
+        property_name: room.property.name,
+        property_image: room.property.image_url,
+        property_price: room.property.price_per_month,
+        other_party_name: otherPartyName,
+        other_party_avatar: otherPartyAvatar,
+        other_party_is_verified: isOwnerViewer ? Boolean(room.user.is_identity_verified) : true,
+        chat_tier: bookingContext ? "VERIFIED_TENANT" : "PRE_BOOKING_INQUIRY",
+        booking_context: bookingContext,
+        last_message_at: room.last_message_at,
+        last_message_preview: room.last_message_preview,
+        unread_count: unreadCount,
+        created_at: room.created_at,
+      };
+    });
 
     return NextResponse.json({
       success: true,

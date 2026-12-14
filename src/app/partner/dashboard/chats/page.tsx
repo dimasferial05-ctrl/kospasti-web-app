@@ -3,26 +3,23 @@
 import { useState, useEffect, useRef, useCallback } from "react";
 import {
   MessageSquare,
-  Send,
   Loader2,
   Building,
   User,
   ShieldCheck,
   Search,
   ArrowLeft,
-  ImagePlus,
-  X,
 } from "lucide-react";
 import {
   subscribeToChatRoom,
   subscribeToUserChatRooms,
   broadcastChatMessage,
-  sendTypingIndicator,
   type RealtimeConnectionStatus,
 } from "@/lib/supabase-client";
 import {
   ChatBookingBadge,
   ChatBookingContextView,
+  ChatComposer,
   ChatImageLightbox,
   ChatMessageBubble,
   ChatMessageView,
@@ -52,9 +49,6 @@ export default function PartnerChatsPage() {
   const [selectedRoomId, setSelectedRoomId] = useState<string | null>(null);
   const [messages, setMessages] = useState<ChatMessageView[]>([]);
   const [selectedRoomDetails, setSelectedRoomDetails] = useState<any>(null);
-  const [inputText, setInputText] = useState("");
-  const [attachmentFile, setAttachmentFile] = useState<File | null>(null);
-  const [attachmentPreview, setAttachmentPreview] = useState<string | null>(null);
   const [lightboxImage, setLightboxImage] = useState<string | null>(null);
   const [searchQuery, setSearchQuery] = useState("");
   const [isLoadingRooms, setIsLoadingRooms] = useState(true);
@@ -66,8 +60,6 @@ export default function PartnerChatsPage() {
   const [isOtherTyping, setIsOtherTyping] = useState(false);
 
   const messagesEndRef = useRef<HTMLDivElement>(null);
-  const fileInputRef = useRef<HTMLInputElement>(null);
-  const typingTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const otherTypingTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   // 1. Fetch Rooms
@@ -104,18 +96,52 @@ export default function PartnerChatsPage() {
     fetchRooms();
   }, [fetchRooms]);
 
-  // Real-time daftar room milik owner via Postgres Changes
+  // Real-time daftar room milik owner via Postgres Changes (patch state tanpa N+1 refetch)
   useEffect(() => {
     if (!ownerId) return;
     const unsubscribeRooms = subscribeToUserChatRooms({
       actorType: "OWNER",
       actorId: ownerId,
-      onRoomUpdate: () => {
-        void fetchRooms(true);
+      onRoomUpdate: (updated) => {
+        const updatedId = typeof updated.id === "string" ? updated.id : null;
+        if (!updatedId) return;
+
+        let found = false;
+        setRooms((prev) => {
+          const next = prev.map((r) => {
+            if (r.id !== updatedId) return r;
+            found = true;
+            return {
+              ...r,
+              last_message_preview:
+                typeof updated.last_message_preview === "string"
+                  ? updated.last_message_preview
+                  : r.last_message_preview,
+              last_message_at:
+                typeof updated.last_message_at === "string"
+                  ? updated.last_message_at
+                  : r.last_message_at,
+              unread_count:
+                r.id === selectedRoomId
+                  ? 0
+                  : typeof updated.owner_unread_count === "number"
+                  ? updated.owner_unread_count
+                  : r.unread_count,
+            };
+          });
+          return [...next].sort(
+            (a, b) =>
+              new Date(b.last_message_at).getTime() - new Date(a.last_message_at).getTime()
+          );
+        });
+
+        if (!found) {
+          void fetchRooms(true);
+        }
       },
     });
     return () => unsubscribeRooms();
-  }, [ownerId, fetchRooms]);
+  }, [ownerId, selectedRoomId, fetchRooms]);
 
   const markRoomAsRead = useCallback(async (roomId: string) => {
     try {
@@ -127,30 +153,37 @@ export default function PartnerChatsPage() {
     }
   }, []);
 
-  // 2. Fetch Messages saat selectedRoomId berubah
-  const fetchMessages = useCallback(async (roomId: string, silent = false) => {
-    if (!silent) setIsLoadingMessages(true);
-    try {
-      const res = await fetch(`/api/chat/rooms/${roomId}/messages?role=OWNER`);
-      const data = await res.json();
-      if (res.ok && data.success) {
-        setMessages(data.messages || []);
-        setSelectedRoomDetails(data.room || null);
-        setRooms((prev) =>
-          prev.map((r) => (r.id === roomId ? { ...r, unread_count: 0 } : r))
-        );
+  // 2. Fetch Messages saat selectedRoomId berubah (dengan AbortController untuk mencegah race condition)
+  const fetchMessages = useCallback(
+    async (roomId: string, silent = false, signal?: AbortSignal) => {
+      if (!silent) setIsLoadingMessages(true);
+      try {
+        const res = await fetch(`/api/chat/rooms/${roomId}/messages?role=OWNER`, { signal });
+        const data = await res.json();
+        if (signal?.aborted) return;
+        if (res.ok && data.success) {
+          setMessages(data.messages || []);
+          setSelectedRoomDetails(data.room || null);
+          setRooms((prev) =>
+            prev.map((r) => (r.id === roomId ? { ...r, unread_count: 0 } : r))
+          );
+        }
+      } catch (err) {
+        if ((err as { name?: string })?.name === "AbortError") return;
+        console.error("Gagal memuat pesan:", err);
+      } finally {
+        if (!silent && !signal?.aborted) setIsLoadingMessages(false);
       }
-    } catch (err) {
-      console.error("Gagal memuat pesan:", err);
-    } finally {
-      if (!silent) setIsLoadingMessages(false);
-    }
-  }, []);
+    },
+    []
+  );
 
   useEffect(() => {
     if (!selectedRoomId) return;
+    const controller = new AbortController();
     setIsOtherTyping(false);
-    fetchMessages(selectedRoomId);
+    setMessages([]);
+    void fetchMessages(selectedRoomId, false, controller.signal);
 
     // Supabase Realtime Postgres Changes (INSERT + UPDATE) + Typing Indicator
     const unsubscribe = subscribeToChatRoom({
@@ -211,15 +244,15 @@ export default function PartnerChatsPage() {
 
     const handleVisibilityChange = () => {
       if (document.visibilityState === "visible") {
-        void fetchMessages(selectedRoomId, true);
+        void fetchMessages(selectedRoomId, true, controller.signal);
       }
     };
     document.addEventListener("visibilitychange", handleVisibilityChange);
 
     return () => {
+      controller.abort();
       unsubscribe();
       document.removeEventListener("visibilitychange", handleVisibilityChange);
-      if (typingTimeoutRef.current) clearTimeout(typingTimeoutRef.current);
       if (otherTypingTimeoutRef.current) clearTimeout(otherTypingTimeoutRef.current);
     };
   }, [selectedRoomId, fetchMessages, markRoomAsRead]);
@@ -229,57 +262,22 @@ export default function PartnerChatsPage() {
     messagesEndRef.current?.scrollIntoView({ behavior: "smooth" });
   }, [messages, isOtherTyping]);
 
-  const handleInputChange = (val: string) => {
-    setInputText(val);
-    if (!selectedRoomId) return;
-
-    void sendTypingIndicator(selectedRoomId, "OWNER", val.trim().length > 0);
-    if (typingTimeoutRef.current) {
-      clearTimeout(typingTimeoutRef.current);
-    }
-    typingTimeoutRef.current = setTimeout(() => {
-      void sendTypingIndicator(selectedRoomId, "OWNER", false);
-    }, 2000);
-  };
-
-  const handleSelectAttachment = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    if (!file.type.startsWith("image/")) {
-      alert("Harap pilih file gambar (JPG, PNG, atau WEBP).");
-      return;
-    }
-    if (file.size > 10 * 1024 * 1024) {
-      alert("Ukuran gambar maksimal 10 MB.");
-      return;
-    }
-    setAttachmentFile(file);
-    setAttachmentPreview(URL.createObjectURL(file));
-  };
-
-  const clearAttachment = () => {
-    setAttachmentFile(null);
-    if (attachmentPreview) {
-      URL.revokeObjectURL(attachmentPreview);
-      setAttachmentPreview(null);
-    }
-    if (fileInputRef.current) {
-      fileInputRef.current.value = "";
-    }
-  };
-
   // 3. Kirim Pesan
-  const handleSendMessage = async (e: React.FormEvent) => {
-    e.preventDefault();
-    const trimmed = inputText.trim();
-    if ((!trimmed && !attachmentFile) || !selectedRoomId || isSending) return;
+  const handleSendMessage = async ({
+    content,
+    attachmentFile,
+  }: {
+    content: string;
+    attachmentFile: File | null;
+  }): Promise<boolean> => {
+    if ((!content && !attachmentFile) || !selectedRoomId || isSending) return false;
 
     setIsSending(true);
     try {
       let res: Response;
       if (attachmentFile) {
         const formData = new FormData();
-        formData.append("content", trimmed);
+        formData.append("content", content);
         formData.append("attachment", attachmentFile);
         res = await fetch(`/api/chat/rooms/${selectedRoomId}/messages?role=OWNER`, {
           method: "POST",
@@ -289,17 +287,13 @@ export default function PartnerChatsPage() {
         res = await fetch(`/api/chat/rooms/${selectedRoomId}/messages?role=OWNER`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ content: trimmed }),
+          body: JSON.stringify({ content }),
         });
       }
 
       const data = await res.json();
 
       if (res.ok && data.success) {
-        setInputText("");
-        clearAttachment();
-        void sendTypingIndicator(selectedRoomId, "OWNER", false);
-
         setMessages((prev) => {
           if (prev.some((m) => m.id === data.message.id)) return prev;
           return [...prev, data.message];
@@ -309,7 +303,7 @@ export default function PartnerChatsPage() {
           await broadcastChatMessage(selectedRoomId, data.message);
         }
 
-        const preview = trimmed || "📷 Mengirim lampiran foto";
+        const preview = content || "📷 Mengirim lampiran foto";
         setRooms((prev) =>
           prev.map((r) =>
             r.id === selectedRoomId
@@ -317,11 +311,14 @@ export default function PartnerChatsPage() {
               : r
           )
         );
-      } else {
-        alert(data.error || "Gagal mengirim pesan.");
+        return true;
       }
+
+      alert(data.error || "Gagal mengirim pesan.");
+      return false;
     } catch {
       alert("Terjadi kesalahan koneksi saat mengirim pesan.");
+      return false;
     } finally {
       setIsSending(false);
     }
@@ -558,79 +555,15 @@ export default function PartnerChatsPage() {
                 <div ref={messagesEndRef} />
               </div>
 
-              {/* Attachment Preview Bar */}
-              {attachmentPreview && (
-                <div className="px-4 py-2.5 bg-slate-50 dark:bg-slate-800/70 border-t border-slate-200 dark:border-slate-800 flex items-center justify-between gap-3">
-                  <div className="flex items-center gap-2.5 min-w-0">
-                    {/* eslint-disable-next-line @next/next/no-img-element */}
-                    <img
-                      src={attachmentPreview}
-                      alt="Preview lampiran"
-                      className="w-12 h-12 rounded-xl object-cover border border-slate-200 dark:border-slate-700"
-                    />
-                    <div className="min-w-0">
-                      <p className="text-xs font-bold text-slate-800 dark:text-slate-200 truncate">
-                        {attachmentFile?.name}
-                      </p>
-                      <p className="text-[10px] text-slate-400">Siap dikirim ke penyewa</p>
-                    </div>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={clearAttachment}
-                    className="p-1.5 rounded-lg hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-500 cursor-pointer"
-                    aria-label="Hapus lampiran"
-                  >
-                    <X className="w-4 h-4" />
-                  </button>
-                </div>
-              )}
-
-              {/* Chat Input Bar */}
-              <form
-                onSubmit={handleSendMessage}
-                className="p-3 sm:p-4 bg-white dark:bg-slate-900 border-t border-slate-200 dark:border-slate-800 flex items-center gap-2 shrink-0"
-              >
-                <input
-                  ref={fileInputRef}
-                  type="file"
-                  accept="image/jpeg,image/png,image/webp"
-                  onChange={handleSelectAttachment}
-                  className="hidden"
-                />
-                <button
-                  type="button"
-                  disabled={isSending}
-                  onClick={() => fileInputRef.current?.click()}
-                  className="p-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-emerald-50 hover:text-emerald-600 hover:border-emerald-300 transition cursor-pointer active:scale-95 disabled:opacity-50"
-                  title="Kirim lampiran foto"
-                  aria-label="Kirim lampiran foto"
-                >
-                  <ImagePlus className="w-4 h-4" />
-                </button>
-
-                <input
-                  type="text"
-                  value={inputText}
-                  onChange={(e) => handleInputChange(e.target.value)}
-                  placeholder="Ketik balasan untuk penyewa..."
-                  className="flex-1 px-4 py-2.5 text-xs sm:text-sm rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-emerald-500"
-                />
-                <button
-                  type="submit"
-                  disabled={(!inputText.trim() && !attachmentFile) || isSending}
-                  className="px-4 py-2.5 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white font-bold text-xs sm:text-sm rounded-xl shadow-xs transition-all active:scale-95 flex items-center gap-1.5 cursor-pointer"
-                >
-                  {isSending ? (
-                    <Loader2 className="w-4 h-4 animate-spin" />
-                  ) : (
-                    <>
-                      <Send className="w-4 h-4" />
-                      <span className="hidden sm:inline">Kirim</span>
-                    </>
-                  )}
-                </button>
-              </form>
+              {/* Input & Attachment Composer */}
+              <ChatComposer
+                roomId={selectedRoomId}
+                actorType="OWNER"
+                placeholder="Ketik balasan untuk penyewa..."
+                attachmentReadyText="Siap dikirim ke penyewa"
+                isSending={isSending}
+                onSend={handleSendMessage}
+              />
             </>
           ) : (
             <div className="flex-1 flex flex-col items-center justify-center text-slate-400 p-8 text-center">
