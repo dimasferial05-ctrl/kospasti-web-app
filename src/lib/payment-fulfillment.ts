@@ -30,7 +30,7 @@ export interface FulfillPaidBookingResult {
  * - Memastikan sifat idempoten (tidak memproses ulang jika sudah PAID)
  * - Mengupdate status booking, payment_method, dan paid_at
  * - Mengurangi stok kamar kosong (Property & RoomType) secara aman
- * - Mencatat komisi platform (Take Rate 3%) pada entitas Payout
+ * - Mencatat komisi platform (5% booking awal / 0% perpanjangan) pada entitas Payout
  * - Mengirimkan notifikasi In-App, WhatsApp, Magic Link pemilik, dan Email tanda terima
  */
 export async function fulfillPaidBooking({

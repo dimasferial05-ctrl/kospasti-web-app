@@ -219,6 +219,47 @@ describe("Partner Payout Transparency & Invoices - Issue #398", () => {
         },
       });
     });
+
+    it("membuat payout tanpa potongan komisi (0%) pada pelepasan escrow booking perpanjangan (is_renewal: true)", async () => {
+      const mockRenewalBookings = [
+        {
+          id: "book-escrow-renewal-1",
+          amount: 850000,
+          is_renewal: true,
+          student_name: "Siti Rahma",
+          property: {
+            id: "p-1",
+            name: "Kos Graha Asri",
+            owner_id: "owner-999",
+            price_per_month: 850000,
+            owner: {
+              id: "owner-999",
+              name: "Pak Haji",
+              whatsapp_number: "08123456789",
+            },
+          },
+          room_type: null,
+        },
+      ];
+
+      vi.mocked(prisma.booking.findMany).mockResolvedValue(mockRenewalBookings as never);
+
+      const count = await processReadyPayouts();
+      expect(count).toBe(1);
+
+      expect(prisma.payout.create).toHaveBeenCalledWith({
+        data: {
+          booking_id: "book-escrow-renewal-1",
+          owner_id: "owner-999",
+          payout_type: "MONTHLY_RENEWAL",
+          amount: 850000,
+          gross_amount: 850000,
+          platform_fee: 0,
+          net_amount: 850000,
+          status: "PAYOUT_PENDING",
+        },
+      });
+    });
   });
 
   describe("Komponen PayoutInvoiceModal", () => {

@@ -124,6 +124,10 @@ export async function POST(
       isRenewal,
       securityDeposit: booking.security_deposit || 0,
       serviceFee: booking.service_fee || SERVICE_FEE,
+      customCommissionRate:
+        !isRenewal && typeof booking.commission_rate === "number"
+          ? booking.commission_rate
+          : undefined,
     });
     const serviceFee = financials.serviceFee;
     const securityDeposit = financials.securityDeposit;

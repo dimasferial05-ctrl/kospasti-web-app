@@ -196,17 +196,17 @@ export default function PartnerPayoutsPage() {
           </div>
         </div>
 
-        {/* Card 2: Potongan Komisi Platform (3%) */}
+        {/* Card 2: Potongan Komisi Platform */}
         <div className="p-5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm flex items-center justify-between">
           <div className="space-y-1">
             <span className="text-[11px] font-bold text-slate-500 dark:text-slate-400 uppercase tracking-wider">
-              Komisi Platform (3%)
+              Komisi Platform
             </span>
             <p className="text-xl sm:text-2xl font-black text-indigo-600 dark:text-indigo-400">
               {formatRupiah(totalPlatformFee)}
             </p>
             <span className="text-[10px] text-indigo-500 font-medium block">
-              Tarif komisi platform 3%
+              5% bulan ke-1 • 0% perpanjangan
             </span>
           </div>
           <div className="p-3 rounded-2xl bg-indigo-50 dark:bg-indigo-950/40 text-indigo-600 dark:text-indigo-400">
@@ -383,7 +383,7 @@ export default function PartnerPayoutsPage() {
           allBookings.length > 0
             ? allBookings
             : payouts.map((p) => ({
-                id: p.booking_id,
+                id: p.booking_id || p.id,
                 student_name: p.booking?.student_name,
                 student_whatsapp: p.booking?.student_whatsapp,
                 move_in_date: p.booking?.move_in_date,
