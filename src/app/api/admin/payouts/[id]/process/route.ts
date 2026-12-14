@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import type { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
 import { notifyPayoutProcessed } from "@/lib/notifications";
 import { isValidAdminRequest, createAdminUnauthorizedResponse } from "@/lib/admin-auth";
@@ -72,13 +73,19 @@ export async function POST(
     }
 
     // 1. Eksekusi transfer otomatis ke rekening mitra via Payout Gateway (Midtrans Iris)
+    const refLabel = payout.booking_id
+      ? `Booking #${payout.booking_id.slice(0, 8)}`
+      : payout.invoice_id
+      ? `Invoice #${payout.invoice_id.slice(0, 8)}`
+      : `Payout #${payout.id.slice(0, 8)}`;
+
     const disbursementResult = await createDisbursement({
       payoutId: payout.id,
       amount: payout.net_amount || payout.amount,
       bankName: payoutMethod.bank_name,
       accountNumber: payoutMethod.account_number,
       accountHolder: payoutMethod.account_holder,
-      notes: notes || `Pencairan Sewa ${payout.booking?.property?.name || "Kos"} (Booking #${payout.booking_id.slice(0, 8)})`,
+      notes: notes || `Pencairan Sewa ${payout.booking?.property?.name || "Kos"} (${refLabel})`,
       ownerEmail: payout.owner.email,
     });
 
@@ -113,7 +120,7 @@ export async function POST(
 
     const now = new Date();
 
-    const [updatedPayout] = await prisma.$transaction([
+    const txOps: Prisma.PrismaPromise<unknown>[] = [
       prisma.payout.update({
         where: { id },
         data: {
@@ -126,16 +133,28 @@ export async function POST(
           processed_at: now,
           processed_by: "Admin KosPasti",
           payout_method_snapshot: snapshot,
-          notes: notes || payout.notes || (disbursementResult.isSimulated ? "Pencairan dana otomatis via Midtrans Iris (Simulator Mode)." : "Pencairan dana otomatis berhasil via Midtrans Iris."),
+          notes:
+            notes ||
+            payout.notes ||
+            (disbursementResult.isSimulated
+              ? "Pencairan dana otomatis via Midtrans Iris (Simulator Mode)."
+              : "Pencairan dana otomatis berhasil via Midtrans Iris."),
         },
       }),
-      prisma.booking.update({
-        where: { id: payout.booking_id },
-        data: {
-          status: "PAYOUT_PAID",
-        },
-      }),
-    ]);
+    ];
+
+    if (payout.booking_id) {
+      txOps.push(
+        prisma.booking.update({
+          where: { id: payout.booking_id },
+          data: {
+            status: "PAYOUT_PAID",
+          },
+        })
+      );
+    }
+
+    const [updatedPayout] = await prisma.$transaction(txOps);
 
     // 2. Kirim notifikasi WA & In-App ke mitra lengkap dengan Nomor Referensi Transfer Bank
     const transferAmount = payout.net_amount || payout.amount;

@@ -22,7 +22,8 @@ export interface PayoutInvoiceModalProps {
   onClose: () => void;
   payout: {
     id: string;
-    booking_id: string;
+    booking_id?: string | null;
+    invoice_id?: string | null;
     amount: number;
     gross_amount?: number;
     platform_fee?: number;

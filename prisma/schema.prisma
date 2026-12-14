@@ -24,6 +24,7 @@ model Owner {
   magic_links     MagicLink[]
   payout_method   PayoutMethod?
   payouts         Payout[]
+  payout_batches  PayoutBatch[]
   notifications   Notification[]
   chat_rooms      ChatRoom[]
   invoices        Invoice[]
@@ -147,6 +148,11 @@ model Booking {
   payment_gateway_ref    String?
   payment_method         String?
   snap_token             String?
+  latest_order_id        String?     @unique // Order ID Snap aktif terakhir (untuk rekonsiliasi status Midtrans)
+  is_renewal             Boolean     @default(false) // true jika booking adalah perpanjangan sewa bulan ke-2+
+  commission_rate        Float       @default(0.05)  // Snapshot tarif komisi platform (default 5% booking awal, 0% renewal)
+  commission_amount      Int         @default(0)     // Snapshot nominal potongan komisi platform (rupiah)
+  net_owner_amount       Int         @default(0)     // Snapshot nominal bersih hak pemilik kos (rupiah)
   paid_at                DateTime?
   checkin_confirmed_at   DateTime?
   checkout_confirmed_at  DateTime?
@@ -244,31 +250,62 @@ model PayoutMethod {
 }
 
 model Payout {
-  id                     String    @id @default(uuid())
-  booking_id             String    @unique
-  booking                Booking   @relation(fields: [booking_id], references: [id], onDelete: Cascade)
-  owner_id               String
-  owner                  Owner     @relation(fields: [owner_id], references: [id], onDelete: Cascade)
-  amount                 Int       // Nominal yang dicairkan (dalam rupiah)
-  gross_amount           Int       @default(0) // Total nilai transaksi sewa awal
-  platform_fee           Int       @default(0) // Potongan komisi platform (misal 3%)
-  net_amount             Int       @default(0) // Nominal bersih yang ditransfer ke pemilik
-  status                 String    @default("PAYOUT_PENDING")
+  id                        String       @id @default(uuid())
+  booking_id                String?      @unique // Opsional: null jika payout berasal dari Invoice bulanan
+  booking                   Booking?     @relation(fields: [booking_id], references: [id], onDelete: Cascade)
+  invoice_id                String?      @unique // Opsional: terisi jika payout berasal dari Invoice bulanan
+  invoice                   Invoice?     @relation(fields: [invoice_id], references: [id], onDelete: SetNull)
+  owner_id                  String
+  owner                     Owner        @relation(fields: [owner_id], references: [id], onDelete: Cascade)
+  payout_type               String       @default("INITIAL_BOOKING") // "INITIAL_BOOKING" | "MONTHLY_RENEWAL"
+  batch_id                  String?      // Relasi opsional ke PayoutBatch (pencairan kolektif Midtrans Iris)
+  batch                     PayoutBatch? @relation(fields: [batch_id], references: [id], onDelete: SetNull)
+  amount                    Int          // Nominal yang dicairkan (dalam rupiah)
+  gross_amount              Int          @default(0) // Total nilai transaksi sewa
+  platform_fee              Int          @default(0) // Potongan komisi platform
+  net_amount                Int          @default(0) // Nominal bersih yang ditransfer ke pemilik
+  status                    String       @default("PAYOUT_PENDING")
   // Status valid: "PAYOUT_PENDING" | "PAYOUT_PAID" | "PAYOUT_FAILED"
-  payout_method_snapshot    String?   // JSON string: snapshot rekening saat payout diproses
-  disbursement_id           String?   // ID transaksi payout dari Midtrans Iris
-  disbursement_reference_no String?   // Nomor referensi bank dari disbursement gateway
-  disbursement_status       String?   // "queued" | "completed" | "failed" | "simulated"
-  disbursement_provider     String?   @default("MIDTRANS_IRIS")
-  disbursement_error        String?   // Catatan error jika transfer ditolak gateway
-  processed_at              DateTime? // Kapan admin memproses
-  processed_by           String?   // Email/ID admin yang memproses
-  notes                  String?   // Catatan internal admin
-  created_at             DateTime  @default(now())
-  updated_at             DateTime  @updatedAt
+  payout_method_snapshot    String?      // JSON string: snapshot rekening saat payout diproses
+  disbursement_id           String?      // ID transaksi payout dari Midtrans Iris
+  disbursement_reference_no String?      // Nomor referensi bank dari disbursement gateway
+  disbursement_status       String?      // "queued" | "completed" | "failed" | "simulated"
+  disbursement_provider     String?      @default("MIDTRANS_IRIS")
+  disbursement_error        String?      // Catatan error jika transfer ditolak gateway
+  processed_at              DateTime?    // Kapan admin memproses
+  processed_by              String?      // Email/ID admin yang memproses
+  notes                     String?      // Catatan internal admin
+  created_at                DateTime     @default(now())
+  updated_at                DateTime     @updatedAt
 
   @@index([owner_id])
   @@index([status])
+  @@index([payout_type])
+  @@index([batch_id])
+}
+
+model PayoutBatch {
+  id                        String    @id @default(uuid())
+  batch_code                String    @unique // Contoh: "BATCH-202612-001"
+  owner_id                  String?   // Opsional: diisi jika batch khusus 1 pemilik kos
+  owner                     Owner?    @relation(fields: [owner_id], references: [id], onDelete: SetNull)
+  total_amount              Int       @default(0) // Akumulasi total nominal bersih semua payout di batch ini
+  total_items               Int       @default(0) // Jumlah item Payout di dalam batch
+  status                    String    @default("PENDING") // "PENDING" | "PROCESSING" | "COMPLETED" | "PARTIAL_FAILED" | "FAILED"
+  disbursement_provider     String    @default("MIDTRANS_IRIS")
+  disbursement_reference_no String?   // Nomor referensi batch dari Midtrans Iris
+  disbursement_status       String?   // "queued" | "completed" | "failed" | "simulated"
+  disbursement_error        String?
+  processed_at              DateTime?
+  processed_by              String?
+  notes                     String?
+  created_at                DateTime  @default(now())
+  updated_at                DateTime  @updatedAt
+  payouts                   Payout[]
+
+  @@index([owner_id])
+  @@index([status])
+  @@index([created_at])
 }
 
 model Location {
@@ -390,10 +427,12 @@ model Invoice {
   due_date            DateTime  // Tanggal jatuh tempo pembayaran
 
   amount              Int       // Tarif sewa bulanan
-  platform_fee        Int       @default(0) // Komisi 3% KosPasti
+  platform_fee        Int       @default(0) // Komisi platform KosPasti (0% untuk perpanjangan bulan ke-2+)
   service_fee         Int       @default(5000) // Biaya layanan KosPasti
   total_amount        Int       // amount + service_fee
   net_owner_amount    Int       @default(0) // amount - platform_fee
+  payout_id           String?   // Referensi ID Payout terkait (diisi saat pencairan dibuat)
+  payout              Payout?   // Relasi balik 1-to-1 ke Payout.invoice_id
 
   status              String    @default("PENDING") // PENDING, PAID, OVERDUE, CANCELLED
   snap_token          String?
@@ -414,6 +453,7 @@ model Invoice {
   @@index([status])
   @@index([due_date])
   @@index([status, due_date])
+  @@index([payout_id])
 }
 
 model RoomUnit {
@@ -510,6 +550,29 @@ model TenantIdentityVerification {
 
   @@index([user_id])
   @@index([verification_status])
+}
+
+model WebhookEvent {
+  id                 String    @id @default(uuid())
+  provider           String    @default("MIDTRANS") // "MIDTRANS" | "MIDTRANS_IRIS"
+  order_id           String
+  transaction_id     String
+  transaction_status String
+  fraud_status       String?
+  payment_type       String?
+  gross_amount       String?   // Simpan format string mentah dari Midtrans (misal "855000.00")
+  status_code        String?
+  signature_valid    Boolean   @default(false)
+  processing_status  String    @default("RECEIVED") // "RECEIVED" | "PROCESSED" | "IGNORED" | "FAILED"
+  error_message      String?
+  raw_payload        String?   // JSON string payload mentah untuk audit & debugging
+  received_at        DateTime  @default(now())
+  processed_at       DateTime?
+
+  @@unique([transaction_id, transaction_status])
+  @@index([order_id])
+  @@index([provider, received_at])
+  @@index([processing_status])
 }
 
 
