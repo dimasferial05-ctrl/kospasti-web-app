@@ -1,11 +1,10 @@
 "use client";
 
-import { useState, useEffect } from "react";
+import { useState, useEffect, useRef, useCallback } from "react";
 import { useParams, useRouter } from "next/navigation";
 import Script from "next/script";
 import { CustomerSupportWidget } from "@/components/support/CustomerSupportWidget";
 import {
-  QrCode,
   Loader2,
   ArrowLeft,
   ShieldCheck,
@@ -18,7 +17,16 @@ import {
   Wallet,
   Clock,
   CheckCircle2,
+  RefreshCw,
+  Lock,
 } from "lucide-react";
+import {
+  isBookingPaidStatus,
+  isBookingCancelledStatus,
+  getSnapNoticeMessage,
+  createStatusPoller,
+  type SnapCallbackEvent,
+} from "@/lib/checkout-status";
 
 declare global {
   interface Window {
@@ -100,9 +108,34 @@ export default function CheckoutPage() {
   const [isProcessing, setIsProcessing] = useState(false);
   const [paymentError, setPaymentError] = useState<string | null>(null);
   const [isAgreedToTerms, setIsAgreedToTerms] = useState<boolean>(false);
-  const [isPendingPayment, setIsPendingPayment] = useState<boolean>(false);
+  const [pendingTitle, setPendingTitle] = useState<string>("Menunggu Pembayaran");
   const [pendingNotice, setPendingNotice] = useState<string | null>(null);
   const [isCheckingStatus, setIsCheckingStatus] = useState<boolean>(false);
+  const [isPolling, setIsPolling] = useState<boolean>(false);
+
+  const pollerRef = useRef<{ stop: () => void } | null>(null);
+  const isMountedRef = useRef<boolean>(true);
+
+  const stopPolling = useCallback(() => {
+    if (pollerRef.current) {
+      pollerRef.current.stop();
+      pollerRef.current = null;
+    }
+    if (isMountedRef.current) {
+      setIsPolling(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+      if (pollerRef.current) {
+        pollerRef.current.stop();
+        pollerRef.current = null;
+      }
+    };
+  }, []);
 
   useEffect(() => {
     if (!bookingId) {
@@ -115,13 +148,10 @@ export default function CheckoutPage() {
       setIsLoading(true);
       setFetchError(null);
       try {
-        const res = await fetch(`/api/bookings/${bookingId}`);
+        const res = await fetch(`/api/bookings/${bookingId}`, { cache: "no-store" });
         const result = await res.json();
         if (res.ok && result.data) {
-          if (
-            result.data.status === "PAID" ||
-            result.data.status === "COMPLETED"
-          ) {
+          if (isBookingPaidStatus(result.data.status)) {
             router.replace(`/receipt/${bookingId}`);
             return;
           }
@@ -150,33 +180,100 @@ export default function CheckoutPage() {
     return () => {
       isMounted = false;
     };
-  }, [bookingId]);
+  }, [bookingId, router]);
+
+  const syncBookingStatus = useCallback(
+    async ({
+      silent = false,
+      isCancelled,
+    }: { silent?: boolean; isCancelled?: () => boolean } = {}): Promise<
+      "PAID" | "CANCELLED" | "PENDING"
+    > => {
+      if (!bookingId) return "PENDING";
+      try {
+        const res = await fetch(`/api/bookings/${bookingId}`, { cache: "no-store" });
+        const data = await res.json().catch(() => null);
+        if (!res.ok || !data?.data || !isMountedRef.current || isCancelled?.()) {
+          return "PENDING";
+        }
+
+        const latest = data.data as BookingDetail;
+
+        if (isBookingPaidStatus(latest.status)) {
+          stopPolling();
+          setBooking(latest);
+          setPendingNotice(null);
+          setPaymentError(null);
+          router.replace(`/receipt/${bookingId}`);
+          return "PAID";
+        }
+
+        if (isBookingCancelledStatus(latest.status)) {
+          stopPolling();
+          setBooking(latest);
+          setPendingNotice(null);
+          setPaymentError(
+            "Pesanan ini telah dibatalkan atau kedaluwarsa. Silakan buat pesanan baru jika masih membutuhkan kamar."
+          );
+          return "CANCELLED";
+        }
+
+        if (!silent) {
+          setPendingTitle("Menunggu Konfirmasi Gateway");
+          setPendingNotice(
+            "Pembayaran belum terverifikasi dari gateway. Jika Anda telah selesai bayar di QRIS / Bank, mohon tunggu beberapa saat untuk pembaruan webhook atau klik 'Periksa Status Pembayaran'."
+          );
+        }
+        return "PENDING";
+      } catch (err) {
+        console.error("Gagal memeriksa status booking:", err);
+        return "PENDING";
+      }
+    },
+    [bookingId, router, stopPolling]
+  );
+
+  const startStatusPolling = useCallback(
+    (event: SnapCallbackEvent) => {
+      stopPolling();
+      const notice = getSnapNoticeMessage(event);
+      setPendingTitle(notice.title);
+      setPendingNotice(notice.description);
+      setPaymentError(null);
+      setIsPolling(true);
+
+      const poller = createStatusPoller({
+        intervalMs: 3000,
+        maxAttempts: 10,
+        checkStatus: (isCancelled) =>
+          syncBookingStatus({ silent: true, isCancelled }),
+        onStop: () => {
+          if (isMountedRef.current) {
+            setIsPolling(false);
+          }
+        },
+      });
+      pollerRef.current = poller;
+      poller.start();
+    },
+    [stopPolling, syncBookingStatus]
+  );
 
   const handleCheckStatus = async () => {
     setIsCheckingStatus(true);
     setPaymentError(null);
     try {
-      const res = await fetch(`/api/bookings/${bookingId}`);
-      const data = await res.json().catch(() => null);
-      if (res.ok && data?.data) {
-        if (data.data.status === "PAID" || data.data.status === "COMPLETED") {
-          router.push(`/receipt/${bookingId}`);
-          return;
-        } else {
-          setPendingNotice(
-            "Pembayaran belum terverifikasi dari gateway. Jika Anda telah selesai bayar di QRIS / Bank, mohon tunggu beberapa saat untuk pembaruan webhook atau klik 'Periksa Lagi'."
-          );
-        }
-      }
-    } catch (err) {
-      console.error("Gagal memeriksa status booking:", err);
+      await syncBookingStatus({ silent: false });
     } finally {
-      setIsCheckingStatus(false);
+      if (isMountedRef.current) {
+        setIsCheckingStatus(false);
+      }
     }
   };
 
   const handlePay = async () => {
     if (!isAgreedToTerms) return;
+    stopPolling();
     setPaymentError(null);
     setPendingNotice(null);
     setIsProcessing(true);
@@ -204,24 +301,24 @@ export default function CheckoutPage() {
 
       window.snap.pay(data.token, {
         onSuccess: () => {
-          router.push(`/receipt/${bookingId}`);
+          setIsProcessing(false);
+          startStatusPolling("SUCCESS");
         },
         onPending: () => {
           // Pengguna baru saja memilih metode bayar di Snap tapi belum transfer
           setIsProcessing(false);
-          setIsPendingPayment(true);
-          setPendingNotice(
-            "Tagihan pembayaran sedang aktif di Midtrans. Selesaikan pembayaran Anda di e-Wallet / m-Banking, atau klik tombol di bawah untuk memeriksa status."
-          );
+          startStatusPolling("PENDING");
         },
         onError: (err) => {
           console.error("Midtrans Snap error:", err);
+          stopPolling();
           setPaymentError("Pembayaran dibatalkan atau gagal diproses oleh gateway.");
           setIsProcessing(false);
         },
         onClose: () => {
-          // Pengguna menutup popup Snap atau menekan kembali
+          // Menutup popup BUKAN berarti gagal — tampilkan panduan & cek status otomatis
           setIsProcessing(false);
+          startStatusPolling("CLOSED");
         },
       });
     } catch (error: unknown) {
@@ -239,8 +336,9 @@ export default function CheckoutPage() {
   const adminFee = booking?.pricing?.adminFee ?? 5000;
   const securityDeposit = booking?.pricing?.securityDeposit ?? 0;
   const totalPrice = booking?.pricing?.totalPrice ?? rentPrice + adminFee + securityDeposit;
+  const isCancelledBooking = isBookingCancelledStatus(booking?.status);
 
-  if (booking && (booking.status === "PAID" || booking.status === "COMPLETED")) {
+  if (booking && isBookingPaidStatus(booking.status)) {
     return (
       <div className="min-h-screen bg-slate-50 dark:bg-slate-950 flex items-center justify-center p-4">
         <div className="bg-white dark:bg-slate-900 rounded-2xl shadow-xl p-8 text-center max-w-md w-full border border-slate-100 dark:border-slate-800 animate-in fade-in zoom-in-95 duration-200">
@@ -422,6 +520,20 @@ export default function CheckoutPage() {
                 </div>
               )}
 
+              {/* Garansi Escrow 12 Jam KosPasti */}
+              <div className="p-3.5 bg-emerald-50/80 dark:bg-emerald-950/30 border border-emerald-200/70 dark:border-emerald-800/50 rounded-xl flex items-start gap-2.5 text-left">
+                <ShieldCheck className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0 mt-0.5" />
+                <div className="space-y-0.5">
+                  <p className="text-xs font-bold text-emerald-800 dark:text-emerald-300">
+                    Garansi Escrow 12 Jam KosPasti
+                  </p>
+                  <p className="text-[11px] text-slate-600 dark:text-slate-400 leading-relaxed">
+                    Dana sewa ditahan aman di Rekening Bersama KosPasti dan baru diteruskan ke pemilik kos{" "}
+                    <strong>12 jam setelah Anda check-in</strong> tanpa kendala atau sanggahan.
+                  </p>
+                </div>
+              </div>
+
               {/* Total Tagihan */}
               <div className="flex items-center justify-between pt-1">
                 <div>
@@ -444,50 +556,48 @@ export default function CheckoutPage() {
                 Panduan Pembayaran:
               </h2>
               <ol className="text-xs text-slate-600 dark:text-slate-300 space-y-1.5 list-decimal list-inside">
-                <li>Buka aplikasi Gopay, OVO, DANA, BCA, atau M-Banking Anda.</li>
-                <li>Pilih menu <strong>Scan / Bayar QRIS</strong>.</li>
-                <li>Arahkan kamera ke QR Code di samping atau di bawah.</li>
-                <li>Konfirmasi pembayaran dan masukkan PIN Anda.</li>
+                <li>Centang persetujuan Syarat &amp; Ketentuan pada panel pembayaran.</li>
+                <li>Klik tombol <strong>Bayar Sekarang</strong> untuk membuka popup resmi <strong>Midtrans Snap</strong>.</li>
+                <li>Pilih metode pembayaran favorit Anda (QRIS, GoPay, ShopeePay, atau Virtual Account Bank).</li>
+                <li>Selesaikan pembayaran; status pesanan akan tersinkronisasi otomatis dalam beberapa detik.</li>
               </ol>
             </div>
           </div>
 
-          {/* KOLOM KANAN: Kartu Pembayaran QRIS */}
+          {/* KOLOM KANAN: Kartu Pembayaran Resmi Midtrans Snap */}
           <div className="w-full max-w-md mx-auto lg:max-w-none">
-            <div className="bg-white dark:bg-slate-900 rounded-2xl shadow-xl shadow-slate-200/60 dark:shadow-none border border-slate-100 dark:border-slate-800 overflow-hidden text-center p-6 sm:p-8">
-              {/* Header Card & Badge QRIS */}
+            <div className="bg-white dark:bg-slate-900 rounded-2xl shadow-soft border border-slate-200/80 dark:border-slate-800 overflow-hidden text-center p-6 sm:p-8">
+              {/* Header Card & Badge Midtrans Snap */}
               <div className="space-y-2">
-                <div className="inline-flex items-center justify-center bg-slate-900 dark:bg-slate-800 text-white font-extrabold tracking-widest text-xs px-3 py-1 rounded-md uppercase border border-transparent dark:border-slate-700">
-                  QRIS
+                <div className="inline-flex items-center justify-center gap-1.5 bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 font-bold tracking-wide text-[11px] px-3 py-1 rounded-full border border-emerald-200/80 dark:border-emerald-800">
+                  <Lock className="w-3 h-3" />
+                  <span>Midtrans Snap • Terenkripsi</span>
                 </div>
-                <h1 className="text-xl sm:text-2xl font-bold text-slate-900 dark:text-white">
+                <h1 className="text-xl sm:text-2xl font-extrabold tracking-tight text-slate-900 dark:text-white">
                   {booking?.isRenewal ? "Pembayaran Perpanjangan Sewa" : "Pembayaran DP Kos"}
                 </h1>
                 <p className="text-sm text-slate-500 dark:text-slate-400 max-w-xs mx-auto">
                   {booking?.isRenewal
-                    ? "Gunakan e-Wallet atau M-Banking Anda untuk melanjutkan masa tinggal di kos ini."
-                    : "Gunakan aplikasi e-Wallet atau M-Banking Anda untuk menyelesaikan pesanan."}
+                    ? "Lanjutkan masa tinggal di kos ini dengan pembayaran aman melalui jendela resmi Midtrans Snap."
+                    : "Gunakan aplikasi e-Wallet atau M-Banking Anda melalui jendela resmi Midtrans Snap."}
                 </p>
               </div>
 
-              {/* QR Code Container */}
-              <div className="my-6 p-4 sm:p-6 bg-slate-50 dark:bg-slate-800/40 border-2 border-dashed border-slate-200 dark:border-slate-700 rounded-2xl flex flex-col items-center justify-center transition-all hover:border-slate-300 dark:hover:border-slate-600">
-                <div className="bg-white p-3 rounded-xl shadow-sm border border-slate-100">
-                  <QrCode className="w-44 h-44 sm:w-48 sm:h-48 text-slate-800" />
-                </div>
-                <p className="mt-3 text-xs font-semibold text-slate-400 dark:text-slate-500 uppercase tracking-wider">
-                  NMID: ID1020000123456 • KOSPASTI
+              {/* Official Snap Summary Box (Tanpa QRIS Statis Tiruan) */}
+              <div className="my-6 p-5 bg-slate-50 dark:bg-slate-800/40 border border-slate-200/80 dark:border-slate-700 rounded-2xl flex flex-col items-center justify-center space-y-2.5">
+                <span className="text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                  Total Pembayaran
+                </span>
+                <p className="text-3xl font-black text-emerald-700 dark:text-emerald-400 tracking-tight">
+                  {formatRupiah(totalPrice)}
                 </p>
                 {bookingId && (
-                  <p className="text-xs text-slate-400 dark:text-slate-500 mt-0.5">
-                    Ref ID: <span className="font-mono text-slate-600 dark:text-slate-300">{bookingId}</span>
+                  <p className="text-xs text-slate-500 dark:text-slate-400">
+                    Ref ID: <span className="font-mono text-slate-700 dark:text-slate-300">{bookingId}</span>
                   </p>
                 )}
-                <div className="mt-2 text-xs font-semibold text-emerald-700 dark:text-emerald-300 bg-emerald-50 dark:bg-emerald-950/60 border border-emerald-100 dark:border-emerald-800/60 px-3 py-1 rounded-full">
-                  Nominal: {formatRupiah(totalPrice)}
-                </div>
-                <p className="mt-3 text-[11px] text-slate-500 dark:text-slate-400 max-w-xs text-center">
-                  ⚡ Klik tombol <strong>{booking?.isRenewal ? "Bayar Perpanjangan Sekarang" : "Bayar DP Sekarang"}</strong> di bawah untuk membuka QRIS / Virtual Account resmi Midtrans.
+                <p className="pt-1 text-[11px] text-slate-500 dark:text-slate-400 max-w-xs text-center leading-relaxed">
+                  QRIS dinamis &amp; nomor Virtual Account resmi akan muncul otomatis setelah Anda menekan tombol Bayar di bawah.
                 </p>
               </div>
 
@@ -528,7 +638,15 @@ export default function CheckoutPage() {
                     <div className="flex items-start gap-2">
                       <Clock className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
                       <div>
-                        <p className="font-bold">Menunggu Pembayaran</p>
+                        <p className="font-bold flex items-center gap-1.5">
+                          <span>{pendingTitle}</span>
+                          {isPolling && (
+                            <span className="inline-flex items-center gap-1 text-[10px] font-semibold text-amber-700 dark:text-amber-300">
+                              <Loader2 className="w-3 h-3 animate-spin" />
+                              Menyinkronkan...
+                            </span>
+                          )}
+                        </p>
                         <p className="text-xs text-amber-800 dark:text-amber-300 mt-0.5 leading-relaxed">
                           {pendingNotice}
                         </p>
@@ -563,8 +681,8 @@ export default function CheckoutPage() {
                     <button
                       type="button"
                       onClick={handlePay}
-                      disabled={isProcessing}
-                      className="inline-flex items-center gap-1 px-3 py-1.5 bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-700 font-medium text-xs rounded-lg transition-colors cursor-pointer"
+                      disabled={isProcessing || !isAgreedToTerms || isCancelledBooking}
+                      className="inline-flex items-center gap-1 px-3 py-1.5 bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-700 disabled:opacity-50 disabled:cursor-not-allowed font-medium text-xs rounded-lg transition-colors cursor-pointer"
                     >
                       Ganti Metode Pembayaran
                     </button>
@@ -646,7 +764,7 @@ export default function CheckoutPage() {
               <button
                 type="button"
                 onClick={handlePay}
-                disabled={isProcessing || !isAgreedToTerms}
+                disabled={isProcessing || !isAgreedToTerms || isCancelledBooking}
                 data-testid="pay-button"
                 className="w-full py-3.5 px-4 bg-emerald-600 hover:bg-emerald-700 active:bg-emerald-800 text-white font-bold rounded-xl transition-all shadow-md shadow-emerald-500/20 disabled:opacity-50 disabled:cursor-not-allowed flex items-center justify-center gap-2 cursor-pointer"
               >
@@ -666,6 +784,29 @@ export default function CheckoutPage() {
                   </>
                 )}
               </button>
+
+              {/* Tombol Sekunder: Cek Status Manual (ditampilkan saat banner pending belum muncul) */}
+              {!pendingNotice && (
+                <button
+                  type="button"
+                  onClick={handleCheckStatus}
+                  disabled={isCheckingStatus || isProcessing}
+                  data-testid="check-status-button"
+                  className="mt-2.5 w-full py-2.5 px-4 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200/80 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 font-semibold text-xs sm:text-sm rounded-xl border border-slate-200/80 dark:border-slate-700 transition-all active:scale-95 disabled:opacity-50 flex items-center justify-center gap-2 cursor-pointer"
+                >
+                  {isCheckingStatus ? (
+                    <>
+                      <Loader2 className="w-4 h-4 animate-spin" />
+                      <span>Memeriksa Status...</span>
+                    </>
+                  ) : (
+                    <>
+                      <RefreshCw className="w-4 h-4" />
+                      <span>Periksa Status Pembayaran</span>
+                    </>
+                  )}
+                </button>
+              )}
 
               {/* Petunjuk Lembut jika Belum Dicentang */}
               {!isAgreedToTerms && !isProcessing && (

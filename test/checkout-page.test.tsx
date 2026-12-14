@@ -4,13 +4,21 @@ import fs from "fs";
 import path from "path";
 import { renderToStaticMarkup } from "react-dom/server";
 import CheckoutPage from "../src/app/checkout/[bookingId]/page";
+import {
+  isBookingPaidStatus,
+  isBookingCancelledStatus,
+  getSnapNoticeMessage,
+  createStatusPoller,
+} from "../src/lib/checkout-status";
 
 // Mock next/navigation
 const mockPush = vi.fn();
+const mockReplace = vi.fn();
 vi.mock("next/navigation", () => ({
   useParams: () => ({ bookingId: "booking-uuid-123" }),
   useRouter: () => ({
     push: mockPush,
+    replace: mockReplace,
   }),
 }));
 
@@ -29,36 +37,65 @@ describe("Checkout Page Component (/checkout/[bookingId])", () => {
     expect(firstLine).toMatch(/^["']use client["'];?$/);
   });
 
-  it("merender antarmuka QRIS checkout dan instruksi pembayaran", () => {
+  it("merender antarmuka resmi Midtrans Snap, garansi escrow 12 jam, dan tombol cek status manual", () => {
     const html = renderToStaticMarkup(<CheckoutPage />);
 
-    // Header & Badge QRIS
-    expect(html).toContain("QRIS");
+    // Header & Badge Midtrans Snap (tanpa QRIS statis tiruan)
+    expect(html).toContain("Midtrans Snap");
     expect(html).toContain("Pembayaran DP Kos");
-    expect(html).toContain("Gunakan aplikasi e-Wallet atau M-Banking Anda");
+    expect(html).toContain("Garansi Escrow 12 Jam");
+    expect(html).not.toContain("NMID: ID1020000123456");
 
     // Booking Reference ID
     expect(html).toContain("booking-uuid-123");
 
-    // Tombol pembayaran resmi Midtrans
+    // Tombol pembayaran resmi Midtrans & tombol cek status manual
     expect(html).toContain("Bayar DP Sekarang");
+    expect(html).toContain("Periksa Status Pembayaran");
 
     // Panduan Pembayaran
     expect(html).toContain("Panduan Pembayaran:");
-    expect(html).toContain("Scan / Bayar QRIS");
   });
 
-  it("memiliki ikon QR code besar di tengah tanpa gambar broken link", () => {
+  it("tidak lagi merender QRIS statis tiruan maupun emoji mentah", () => {
     const filePath = path.resolve(
       __dirname,
       "../src/app/checkout/[bookingId]/page.tsx"
     );
     const content = fs.readFileSync(filePath, "utf-8");
 
-    // Menggunakan ikon QrCode dari lucide-react, bukan <img> eksternal
-    expect(content).toContain("QrCode");
-    expect(content).toContain("lucide-react");
+    expect(content).not.toContain("<QrCode");
+    expect(content).not.toContain("NMID: ID1020000123456");
+    expect(content).not.toContain("⚡");
     expect(content).not.toContain("<img");
+  });
+
+  it("memiliki mekanisme polling status setelah onSuccess/onPending/onClose tanpa menandai onClose sebagai error", () => {
+    const filePath = path.resolve(
+      __dirname,
+      "../src/app/checkout/[bookingId]/page.tsx"
+    );
+    const content = fs.readFileSync(filePath, "utf-8");
+
+    expect(content).toContain('startStatusPolling("SUCCESS")');
+    expect(content).toContain('startStatusPolling("PENDING")');
+    expect(content).toContain('startStatusPolling("CLOSED")');
+    expect(content).toContain("handleCheckStatus");
+
+    // Pastikan helper status checkout mengenali seluruh status lunas dan pesan onClose
+    expect(isBookingPaidStatus("PAID")).toBe(true);
+    expect(isBookingPaidStatus("APPROVED")).toBe(true);
+    expect(isBookingPaidStatus("COMPLETED")).toBe(true);
+    expect(isBookingPaidStatus("PAYOUT_PAID")).toBe(true);
+    expect(isBookingPaidStatus("PENDING")).toBe(false);
+    expect(isBookingCancelledStatus("CANCELLED")).toBe(true);
+
+    const closedNotice = getSnapNoticeMessage("CLOSED");
+    expect(closedNotice.title).toContain("Ditutup");
+    expect(closedNotice.description).toContain("Periksa Status Pembayaran");
+
+    const successNotice = getSnapNoticeMessage("SUCCESS");
+    expect(successNotice.title).toContain("Menyinkronkan");
   });
 
   it("memiliki logika status loading (isProcessing) dan integrasi Midtrans Snap", () => {
@@ -79,8 +116,8 @@ describe("Checkout Page Component (/checkout/[bookingId])", () => {
     expect(content).toContain("fetch(`/api/bookings/${bookingId}/snap-token`");
     expect(content).toContain("window.snap.pay");
 
-    // Tombol dinamis & disabled saat processing atau persetujuan belum dicentang
-    expect(content).toMatch(/disabled=\{isProcessing(\s*\|\|\s*!isAgreedToTerms)?\}/);
+    // Tombol dinamis & disabled saat processing, persetujuan belum dicentang, atau pesanan dibatalkan
+    expect(content).toMatch(/disabled=\{isProcessing(\s*\|\|\s*!isAgreedToTerms)?(\s*\|\|\s*isCancelledBooking)?\}/);
     expect(content).toContain("Memproses...");
   });
 
@@ -140,5 +177,101 @@ describe("Checkout Page Component (/checkout/[bookingId])", () => {
     expect(content).toContain('role="alert"');
     expect(content).toContain('aria-live="assertive"');
     expect(content).toContain("Pembayaran Gagal Diproses");
+  });
+
+  describe("Behavioral Polling Status (createStatusPoller)", () => {
+    it("berhenti otomatis ketika status bertransisi PENDING -> PAID", async () => {
+      vi.useFakeTimers();
+      try {
+        const statuses: Array<"PENDING" | "PAID"> = ["PENDING", "PENDING", "PAID"];
+        let callCount = 0;
+        const onStop = vi.fn();
+
+        const poller = createStatusPoller({
+          intervalMs: 3000,
+          maxAttempts: 10,
+          checkStatus: async () => statuses[callCount++] ?? "PAID",
+          onStop,
+        });
+
+        poller.start();
+        await vi.advanceTimersByTimeAsync(0);
+        expect(callCount).toBe(1);
+        expect(onStop).not.toHaveBeenCalled();
+
+        await vi.advanceTimersByTimeAsync(3000);
+        expect(callCount).toBe(2);
+        expect(onStop).not.toHaveBeenCalled();
+
+        await vi.advanceTimersByTimeAsync(3000);
+        expect(callCount).toBe(3);
+        expect(onStop).toHaveBeenCalledTimes(1);
+
+        // Tidak boleh ada request tambahan setelah PAID
+        await vi.advanceTimersByTimeAsync(6000);
+        expect(callCount).toBe(3);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it("berhenti otomatis setelah mencapai batas maxAttempts jika tetap PENDING", async () => {
+      vi.useFakeTimers();
+      try {
+        let callCount = 0;
+        const onStop = vi.fn();
+
+        const poller = createStatusPoller({
+          intervalMs: 3000,
+          maxAttempts: 3,
+          checkStatus: async () => {
+            callCount += 1;
+            return "PENDING";
+          },
+          onStop,
+        });
+
+        poller.start();
+        await vi.advanceTimersByTimeAsync(15000);
+
+        expect(callCount).toBe(3);
+        expect(onStop).toHaveBeenCalledTimes(1);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it("menghentikan timer dan menandai isCancelled saat poller.stop() dipanggil", async () => {
+      vi.useFakeTimers();
+      try {
+        let callCount = 0;
+        let cancelledFlag = false;
+        const onStop = vi.fn();
+
+        const poller = createStatusPoller({
+          intervalMs: 3000,
+          maxAttempts: 5,
+          checkStatus: async (isCancelled) => {
+            callCount += 1;
+            cancelledFlag = isCancelled();
+            return "PENDING";
+          },
+          onStop,
+        });
+
+        poller.start();
+        await vi.advanceTimersByTimeAsync(0);
+        expect(callCount).toBe(1);
+        expect(cancelledFlag).toBe(false);
+
+        poller.stop();
+        expect(onStop).toHaveBeenCalledTimes(1);
+
+        await vi.advanceTimersByTimeAsync(10000);
+        expect(callCount).toBe(1);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
   });
 });
