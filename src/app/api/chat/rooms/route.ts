@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { getChatActorFromRequest, maskContactName } from "@/lib/chat-auth";
+import { getBookingContextForRoom, getBookingContextsForRooms } from "@/lib/chat-context";
 
 /**
  * GET /api/chat/rooms
@@ -8,7 +9,11 @@ import { getChatActorFromRequest, maskContactName } from "@/lib/chat-auth";
  */
 export async function GET(request: NextRequest) {
   try {
-    const actor = await getChatActorFromRequest(request);
+    const roleParam = request.nextUrl.searchParams.get("role")?.toUpperCase();
+    const preferredRole =
+      roleParam === "USER" || roleParam === "OWNER" ? roleParam : undefined;
+
+    const actor = await getChatActorFromRequest(request, preferredRole);
     if (!actor) {
       return NextResponse.json(
         { success: false, error: "Unauthorized: Silakan login terlebih dahulu untuk mengakses obrolan." },
@@ -54,7 +59,10 @@ export async function GET(request: NextRequest) {
       },
     });
 
-    // Format data dengan masking privasi
+    // Batch-fetch konteks booking untuk menghindari N+1 query
+    const bookingContextMap = await getBookingContextsForRooms(rooms);
+
+    // Format data dengan masking privasi & konteks booking terkait
     const formattedRooms = rooms.map((room) => {
       const isOwnerViewer = actor.type === "OWNER";
       const otherPartyName = isOwnerViewer
@@ -63,6 +71,7 @@ export async function GET(request: NextRequest) {
 
       const otherPartyAvatar = isOwnerViewer ? room.user.avatar : room.owner.avatar_url;
       const unreadCount = isOwnerViewer ? room.owner_unread_count : room.user_unread_count;
+      const bookingContext = bookingContextMap.get(room.id) ?? null;
 
       return {
         id: room.id,
@@ -72,7 +81,9 @@ export async function GET(request: NextRequest) {
         property_price: room.property.price_per_month,
         other_party_name: otherPartyName,
         other_party_avatar: otherPartyAvatar,
-        other_party_is_verified: isOwnerViewer ? Boolean(room.user.is_identity_verified) : true, // Owner selalu tervalidasi propertinya
+        other_party_is_verified: isOwnerViewer ? Boolean(room.user.is_identity_verified) : true,
+        chat_tier: bookingContext ? "VERIFIED_TENANT" : "PRE_BOOKING_INQUIRY",
+        booking_context: bookingContext,
         last_message_at: room.last_message_at,
         last_message_preview: room.last_message_preview,
         unread_count: unreadCount,
@@ -83,6 +94,10 @@ export async function GET(request: NextRequest) {
     return NextResponse.json({
       success: true,
       rooms: formattedRooms,
+      actor: {
+        type: actor.type,
+        id: actor.id,
+      },
     });
   } catch (error) {
     console.error("Gagal mengambil daftar chat rooms:", error);
@@ -99,7 +114,13 @@ export async function GET(request: NextRequest) {
  */
 export async function POST(request: NextRequest) {
   try {
-    const actor = await getChatActorFromRequest(request);
+    const body = await request.json().catch(() => ({}));
+    const rawPreferredRole =
+      typeof body?.preferred_role === "string" ? body.preferred_role.toUpperCase() : undefined;
+    const preferredRole =
+      rawPreferredRole === "USER" || rawPreferredRole === "OWNER" ? rawPreferredRole : undefined;
+
+    const actor = await getChatActorFromRequest(request, preferredRole);
     if (!actor) {
       return NextResponse.json(
         { success: false, error: "Unauthorized: Silakan login terlebih dahulu untuk memulai obrolan." },
@@ -107,7 +128,6 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    const body = await request.json().catch(() => ({}));
     const propertyId = typeof body?.property_id === "string" ? body.property_id.trim() : "";
     const bookingId = typeof body?.booking_id === "string" ? body.booking_id.trim() : null;
     const initialMessage = typeof body?.initial_message === "string" ? body.initial_message.trim() : "";
@@ -155,20 +175,16 @@ export async function POST(request: NextRequest) {
     if (actor.type === "USER") {
       userId = actor.id;
     } else {
-      // Jika aktor adalah OWNER:
       const targetUserId = typeof body?.user_id === "string" ? body.user_id.trim() : "";
       if (targetUserId) {
-        // Kasus: Pemilik kos yang ingin membalas/memulai chat ke mahasiswa tertentu
         userId = targetUserId;
         ownerId = actor.id;
       } else {
-        // Kasus: Pemilik kos sedang menjelajahi kos milik mitra lain dan ingin bertanya sebagai penyewa
         const ownerRecord = await prisma.owner.findUnique({
           where: { id: actor.id },
         });
 
         if (ownerRecord) {
-          // Cari atau buatkan akun User pendamping
           let companionUser = await prisma.user.findFirst({
             where: {
               OR: [
@@ -199,6 +215,26 @@ export async function POST(request: NextRequest) {
       }
     }
 
+    // Cek konteks booking yang disetujui/aktif antara penyewa dan properti ini
+    const bookingContext = await getBookingContextForRoom(userId, propertyId, bookingId);
+
+    // Opsional: mode strict sesuai kebijakan Proposal apabila CHAT_REQUIRE_APPROVED_BOOKING="true"
+    if (
+      process.env.CHAT_REQUIRE_APPROVED_BOOKING === "true" &&
+      actor.type === "USER" &&
+      !bookingContext
+    ) {
+      return NextResponse.json(
+        {
+          success: false,
+          requiresApprovedBooking: true,
+          error:
+            "Fitur obrolan langsung hanya tersedia bagi penyewa yang pemesanannya telah disetujui atau dibayar.",
+        },
+        { status: 403 }
+      );
+    }
+
     // Cari atau buat ChatRoom
     let room = await prisma.chatRoom.findUnique({
       where: {
@@ -211,6 +247,7 @@ export async function POST(request: NextRequest) {
     });
 
     const now = new Date();
+    const resolvedBookingId = bookingId || bookingContext?.id || null;
 
     if (!room) {
       room = await prisma.chatRoom.create({
@@ -218,7 +255,7 @@ export async function POST(request: NextRequest) {
           user_id: userId,
           owner_id: ownerId,
           property_id: propertyId,
-          booking_id: bookingId || null,
+          booking_id: resolvedBookingId,
           last_message_at: now,
           last_message_preview: initialMessage ? initialMessage.substring(0, 100) : "Ruang obrolan dimulai",
           user_unread_count: actor.type === "OWNER" && initialMessage ? 1 : 0,
@@ -226,7 +263,6 @@ export async function POST(request: NextRequest) {
         },
       });
 
-      // Jika ada pesan awal, buat ChatMessage pertama
       if (initialMessage) {
         await prisma.chatMessage.create({
           data: {
@@ -238,11 +274,10 @@ export async function POST(request: NextRequest) {
           },
         });
       }
-    } else if (bookingId && !room.booking_id) {
-      // Hubungkan booking_id jika baru ada
+    } else if (resolvedBookingId && !room.booking_id) {
       room = await prisma.chatRoom.update({
         where: { id: room.id },
-        data: { booking_id: bookingId },
+        data: { booking_id: resolvedBookingId },
       });
     }
 
@@ -256,6 +291,8 @@ export async function POST(request: NextRequest) {
           user_id: room.user_id,
           owner_id: room.owner_id,
           booking_id: room.booking_id,
+          chat_tier: bookingContext ? "VERIFIED_TENANT" : "PRE_BOOKING_INQUIRY",
+          booking_context: bookingContext,
           last_message_at: room.last_message_at,
           last_message_preview: room.last_message_preview,
         },

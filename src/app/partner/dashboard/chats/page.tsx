@@ -1,22 +1,30 @@
 "use client";
 
-import { useState, useEffect, useRef } from "react";
-import Image from "next/image";
+import { useState, useEffect, useRef, useCallback } from "react";
 import {
   MessageSquare,
-  Send,
   Loader2,
   Building,
   User,
   ShieldCheck,
-  Clock,
-  CheckCheck,
   Search,
-  RefreshCw,
-  AlertCircle,
   ArrowLeft,
 } from "lucide-react";
-import { subscribeToChatRoom, broadcastChatMessage } from "@/lib/supabase-client";
+import {
+  subscribeToChatRoom,
+  subscribeToUserChatRooms,
+  broadcastChatMessage,
+  type RealtimeConnectionStatus,
+} from "@/lib/supabase-client";
+import {
+  ChatBookingBadge,
+  ChatBookingContextView,
+  ChatComposer,
+  ChatImageLightbox,
+  ChatMessageBubble,
+  ChatMessageView,
+  RealtimeStatusPill,
+} from "@/components/chat/ChatPrimitives";
 
 interface ChatRoomItem {
   id: string;
@@ -27,157 +35,290 @@ interface ChatRoomItem {
   other_party_name: string;
   other_party_avatar: string | null;
   other_party_is_verified?: boolean;
+  chat_tier?: "VERIFIED_TENANT" | "PRE_BOOKING_INQUIRY";
+  booking_context?: ChatBookingContextView | null;
   last_message_at: string;
   last_message_preview: string | null;
   unread_count: number;
   created_at: string;
 }
 
-interface ChatMessageItem {
-  id: string;
-  room_id: string;
-  sender_type: "USER" | "OWNER" | "SYSTEM";
-  sender_id: string;
-  content: string;
-  is_read: boolean;
-  created_at: string;
-  is_self: boolean;
-}
-
 export default function PartnerChatsPage() {
   const [rooms, setRooms] = useState<ChatRoomItem[]>([]);
+  const [ownerId, setOwnerId] = useState<string | null>(null);
   const [selectedRoomId, setSelectedRoomId] = useState<string | null>(null);
-  const [messages, setMessages] = useState<ChatMessageItem[]>([]);
+  const [messages, setMessages] = useState<ChatMessageView[]>([]);
   const [selectedRoomDetails, setSelectedRoomDetails] = useState<any>(null);
-  const [inputText, setInputText] = useState("");
+  const [lightboxImage, setLightboxImage] = useState<string | null>(null);
   const [searchQuery, setSearchQuery] = useState("");
   const [isLoadingRooms, setIsLoadingRooms] = useState(true);
   const [isLoadingMessages, setIsLoadingMessages] = useState(false);
   const [isSending, setIsSending] = useState(false);
   const [errorMsg, setErrorMsg] = useState("");
+  const [connectionStatus, setConnectionStatus] =
+    useState<RealtimeConnectionStatus>("CONNECTING");
+  const [isOtherTyping, setIsOtherTyping] = useState(false);
+
   const messagesEndRef = useRef<HTMLDivElement>(null);
+  const otherTypingTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   // 1. Fetch Rooms
-  const fetchRooms = async (silent = false) => {
+  const fetchRooms = useCallback(async (silent = false) => {
     if (!silent) setIsLoadingRooms(true);
     try {
-      const res = await fetch("/api/chat/rooms");
+      const res = await fetch("/api/chat/rooms?role=OWNER");
       const data = await res.json();
       if (res.ok && data.success) {
         setRooms(data.rooms || []);
-        // Jika belum ada room yang dipilih dan ada rooms, pilih yang pertama di desktop
-        if (!selectedRoomId && data.rooms && data.rooms.length > 0) {
-          if (typeof window !== "undefined" && window.innerWidth >= 768) {
-            setSelectedRoomId(data.rooms[0].id);
-          }
+        if (data.actor?.id) {
+          setOwnerId(data.actor.id);
         }
-      } else {
-        if (!silent) setErrorMsg(data.error || "Gagal memuat percakapan.");
+        if (data.rooms && data.rooms.length > 0) {
+          setSelectedRoomId((prev) => {
+            if (prev) return prev;
+            if (typeof window !== "undefined" && window.innerWidth >= 768) {
+              return data.rooms[0].id;
+            }
+            return null;
+          });
+        }
+      } else if (!silent) {
+        setErrorMsg(data.error || "Gagal memuat percakapan.");
       }
     } catch {
       if (!silent) setErrorMsg("Gagal terhubung ke server chat.");
     } finally {
       if (!silent) setIsLoadingRooms(false);
     }
-  };
+  }, []);
 
   useEffect(() => {
     fetchRooms();
+  }, [fetchRooms]);
+
+  // Real-time daftar room milik owner via Postgres Changes (patch state tanpa N+1 refetch)
+  useEffect(() => {
+    if (!ownerId) return;
+    const unsubscribeRooms = subscribeToUserChatRooms({
+      actorType: "OWNER",
+      actorId: ownerId,
+      onRoomUpdate: (updated) => {
+        const updatedId = typeof updated.id === "string" ? updated.id : null;
+        if (!updatedId) return;
+
+        let found = false;
+        setRooms((prev) => {
+          const next = prev.map((r) => {
+            if (r.id !== updatedId) return r;
+            found = true;
+            return {
+              ...r,
+              last_message_preview:
+                typeof updated.last_message_preview === "string"
+                  ? updated.last_message_preview
+                  : r.last_message_preview,
+              last_message_at:
+                typeof updated.last_message_at === "string"
+                  ? updated.last_message_at
+                  : r.last_message_at,
+              unread_count:
+                r.id === selectedRoomId
+                  ? 0
+                  : typeof updated.owner_unread_count === "number"
+                  ? updated.owner_unread_count
+                  : r.unread_count,
+            };
+          });
+          return [...next].sort(
+            (a, b) =>
+              new Date(b.last_message_at).getTime() - new Date(a.last_message_at).getTime()
+          );
+        });
+
+        if (!found) {
+          void fetchRooms(true);
+        }
+      },
+    });
+    return () => unsubscribeRooms();
+  }, [ownerId, selectedRoomId, fetchRooms]);
+
+  const markRoomAsRead = useCallback(async (roomId: string) => {
+    try {
+      await fetch(`/api/chat/rooms/${roomId}/read?role=OWNER`, {
+        method: "PATCH",
+      });
+    } catch {
+      // Abaikan error sementara
+    }
   }, []);
 
-  // 2. Fetch Messages saat selectedRoomId berubah
-  const fetchMessages = async (roomId: string, silent = false) => {
-    if (!silent) setIsLoadingMessages(true);
-    try {
-      const res = await fetch(`/api/chat/rooms/${roomId}/messages`);
-      const data = await res.json();
-      if (res.ok && data.success) {
-        setMessages(data.messages || []);
-        setSelectedRoomDetails(data.room || null);
-        // Kurangi unread count di local state rooms
-        setRooms((prev) =>
-          prev.map((r) => (r.id === roomId ? { ...r, unread_count: 0 } : r))
-        );
+  // 2. Fetch Messages saat selectedRoomId berubah (dengan AbortController untuk mencegah race condition)
+  const fetchMessages = useCallback(
+    async (roomId: string, silent = false, signal?: AbortSignal) => {
+      if (!silent) setIsLoadingMessages(true);
+      try {
+        const res = await fetch(`/api/chat/rooms/${roomId}/messages?role=OWNER`, { signal });
+        const data = await res.json();
+        if (signal?.aborted) return;
+        if (res.ok && data.success) {
+          setMessages(data.messages || []);
+          setSelectedRoomDetails(data.room || null);
+          setRooms((prev) =>
+            prev.map((r) => (r.id === roomId ? { ...r, unread_count: 0 } : r))
+          );
+        }
+      } catch (err) {
+        if ((err as { name?: string })?.name === "AbortError") return;
+        console.error("Gagal memuat pesan:", err);
+      } finally {
+        if (!silent && !signal?.aborted) setIsLoadingMessages(false);
       }
-    } catch (err) {
-      console.error("Gagal memuat pesan:", err);
-    } finally {
-      if (!silent) setIsLoadingMessages(false);
-    }
-  };
+    },
+    []
+  );
 
   useEffect(() => {
     if (!selectedRoomId) return;
-    fetchMessages(selectedRoomId);
+    const controller = new AbortController();
+    setIsOtherTyping(false);
+    setMessages([]);
+    void fetchMessages(selectedRoomId, false, controller.signal);
 
-    // Pasang Supabase Realtime Channel
-    const unsubscribe = subscribeToChatRoom(selectedRoomId, (newMsg) => {
-      setMessages((prev) => {
-        // Cegah duplikasi jika pesan sudah ada
-        if (prev.some((m) => m.id === newMsg.id)) return prev;
-        return [...prev, { ...newMsg, is_self: newMsg.sender_type === "OWNER" }];
-      });
-      // Update preview pesan di daftar room
-      setRooms((prev) =>
-        prev.map((r) =>
-          r.id === selectedRoomId
-            ? { ...r, last_message_preview: newMsg.content, last_message_at: newMsg.created_at }
-            : r
-        )
-      );
+    // Supabase Realtime Postgres Changes (INSERT + UPDATE) + Typing Indicator
+    const unsubscribe = subscribeToChatRoom({
+      roomId: selectedRoomId,
+      preferredRole: "OWNER",
+      onStatusChange: (status) => {
+        setConnectionStatus(status);
+      },
+      onMessageInsert: (newMsg) => {
+        const isSelf = newMsg.sender_type === "OWNER";
+        setMessages((prev) => {
+          if (prev.some((m) => m.id === newMsg.id)) return prev;
+          return [...prev, { ...newMsg, is_self: isSelf }];
+        });
+
+        setRooms((prev) =>
+          prev.map((r) =>
+            r.id === selectedRoomId
+              ? {
+                  ...r,
+                  last_message_preview:
+                    newMsg.content || (newMsg.attachment_url ? "📷 Mengirim lampiran foto" : ""),
+                  last_message_at: newMsg.created_at,
+                  unread_count: 0,
+                }
+              : r
+          )
+        );
+
+        if (!isSelf) {
+          setIsOtherTyping(false);
+          void markRoomAsRead(selectedRoomId);
+        }
+      },
+      onMessageUpdate: (updatedMsg) => {
+        setMessages((prev) =>
+          prev.map((m) =>
+            m.id === updatedMsg.id
+              ? { ...m, is_read: updatedMsg.is_read, read_at: updatedMsg.read_at }
+              : m
+          )
+        );
+      },
+      onTypingChange: (payload) => {
+        if (payload.actorType === "USER") {
+          setIsOtherTyping(Boolean(payload.isTyping));
+          if (otherTypingTimeoutRef.current) {
+            clearTimeout(otherTypingTimeoutRef.current);
+          }
+          if (payload.isTyping) {
+            otherTypingTimeoutRef.current = setTimeout(() => {
+              setIsOtherTyping(false);
+            }, 3000);
+          }
+        }
+      },
     });
 
-    // Fallback polling setiap 5 detik untuk ketahanan jaringan
-    const interval = setInterval(() => {
-      fetchMessages(selectedRoomId, true);
-    }, 5000);
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === "visible") {
+        void fetchMessages(selectedRoomId, true, controller.signal);
+      }
+    };
+    document.addEventListener("visibilitychange", handleVisibilityChange);
 
     return () => {
+      controller.abort();
       unsubscribe();
-      clearInterval(interval);
+      document.removeEventListener("visibilitychange", handleVisibilityChange);
+      if (otherTypingTimeoutRef.current) clearTimeout(otherTypingTimeoutRef.current);
     };
-  }, [selectedRoomId]);
+  }, [selectedRoomId, fetchMessages, markRoomAsRead]);
 
   // Scroll otomatis ke pesan terbawah
   useEffect(() => {
     messagesEndRef.current?.scrollIntoView({ behavior: "smooth" });
-  }, [messages]);
+  }, [messages, isOtherTyping]);
 
   // 3. Kirim Pesan
-  const handleSendMessage = async (e: React.FormEvent) => {
-    e.preventDefault();
-    const trimmed = inputText.trim();
-    if (!trimmed || !selectedRoomId || isSending) return;
+  const handleSendMessage = async ({
+    content,
+    attachmentFile,
+  }: {
+    content: string;
+    attachmentFile: File | null;
+  }): Promise<boolean> => {
+    if ((!content && !attachmentFile) || !selectedRoomId || isSending) return false;
 
     setIsSending(true);
     try {
-      const res = await fetch(`/api/chat/rooms/${selectedRoomId}/messages`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ content: trimmed }),
-      });
+      let res: Response;
+      if (attachmentFile) {
+        const formData = new FormData();
+        formData.append("content", content);
+        formData.append("attachment", attachmentFile);
+        res = await fetch(`/api/chat/rooms/${selectedRoomId}/messages?role=OWNER`, {
+          method: "POST",
+          body: formData,
+        });
+      } else {
+        res = await fetch(`/api/chat/rooms/${selectedRoomId}/messages?role=OWNER`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ content }),
+        });
+      }
+
       const data = await res.json();
 
       if (res.ok && data.success) {
-        setInputText("");
-        setMessages((prev) => [...prev, data.message]);
+        setMessages((prev) => {
+          if (prev.some((m) => m.id === data.message.id)) return prev;
+          return [...prev, data.message];
+        });
 
-        // Broadcast pesan via Supabase Realtime ke mahasiswa
-        await broadcastChatMessage(selectedRoomId, data.message);
+        if (connectionStatus === "FALLBACK") {
+          await broadcastChatMessage(selectedRoomId, data.message);
+        }
 
-        // Update list rooms
+        const preview = content || "📷 Mengirim lampiran foto";
         setRooms((prev) =>
           prev.map((r) =>
             r.id === selectedRoomId
-              ? { ...r, last_message_preview: trimmed, last_message_at: new Date().toISOString() }
+              ? { ...r, last_message_preview: preview, last_message_at: new Date().toISOString() }
               : r
           )
         );
-      } else {
-        alert(data.error || "Gagal mengirim pesan.");
+        return true;
       }
+
+      alert(data.error || "Gagal mengirim pesan.");
+      return false;
     } catch {
       alert("Terjadi kesalahan koneksi saat mengirim pesan.");
+      return false;
     } finally {
       setIsSending(false);
     }
@@ -210,9 +351,15 @@ export default function PartnerChatsPage() {
           Pesan &amp; Obrolan Masuk
         </h1>
         <p className="text-sm text-slate-500 dark:text-slate-400 mt-1">
-          Tanya jawab langsung dengan calon penyewa secara instan dengan perlindungan privasi kontak.
+          Tanya jawab langsung dengan calon penyewa secara real-time dengan perlindungan privasi kontak.
         </p>
       </div>
+
+      {errorMsg && (
+        <div className="p-4 rounded-2xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800/60 text-xs font-semibold text-rose-700 dark:text-rose-300">
+          {errorMsg}
+        </div>
+      )}
 
       {/* Main Chat Interface */}
       <div className="bg-white dark:bg-slate-900 rounded-2xl sm:rounded-3xl border border-slate-200/80 dark:border-slate-800 shadow-soft overflow-hidden h-[75vh] flex">
@@ -279,9 +426,16 @@ export default function PartnerChatsPage() {
                         </span>
                       </div>
 
-                      <p className="text-[11px] font-semibold text-emerald-600 dark:text-emerald-400 truncate mb-1">
-                        {room.property_name}
-                      </p>
+                      <div className="flex items-center gap-1.5 flex-wrap mb-1">
+                        <p className="text-[11px] font-semibold text-emerald-600 dark:text-emerald-400 truncate">
+                          {room.property_name}
+                        </p>
+                        {room.booking_context?.room_unit_number && (
+                          <span className="text-[10px] font-bold px-1.5 py-0.5 rounded-full bg-emerald-100 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300">
+                            Kamar {room.booking_context.room_unit_number}
+                          </span>
+                        )}
+                      </div>
 
                       <div className="flex items-center justify-between gap-2">
                         <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
@@ -310,23 +464,23 @@ export default function PartnerChatsPage() {
           {selectedRoomId ? (
             <>
               {/* Chat Header */}
-              <div className="p-4 bg-white dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between shrink-0">
-                <div className="flex items-center gap-3">
+              <div className="p-4 bg-white dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-3 shrink-0">
+                <div className="flex items-center gap-3 min-w-0">
                   <button
                     type="button"
                     onClick={() => setSelectedRoomId(null)}
-                    className="p-1.5 rounded-xl hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-500 md:hidden"
+                    className="p-1.5 rounded-xl hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-500 md:hidden shrink-0"
                   >
                     <ArrowLeft className="w-4 h-4" />
                   </button>
 
-                  <div className="w-10 h-10 rounded-2xl bg-emerald-100 dark:bg-emerald-950/60 text-emerald-600 dark:text-emerald-400 font-extrabold text-xs flex items-center justify-center border border-emerald-200 dark:border-emerald-800">
+                  <div className="w-10 h-10 rounded-2xl bg-emerald-100 dark:bg-emerald-950/60 text-emerald-600 dark:text-emerald-400 font-extrabold text-xs flex items-center justify-center border border-emerald-200 dark:border-emerald-800 shrink-0">
                     <User className="w-5 h-5" />
                   </div>
 
-                  <div>
-                    <div className="flex items-center gap-1.5">
-                      <h3 className="font-extrabold text-sm text-slate-900 dark:text-white leading-tight">
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-1.5 flex-wrap">
+                      <h3 className="font-extrabold text-sm text-slate-900 dark:text-white leading-tight truncate">
                         {selectedRoomDetails?.other_party_name || "Calon Penyewa"}
                       </h3>
                       {selectedRoomDetails?.other_party_is_verified && (
@@ -336,18 +490,21 @@ export default function PartnerChatsPage() {
                         </span>
                       )}
                     </div>
-                    <p className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 flex items-center gap-1 mt-0.5">
-                      <Building className="w-3 h-3 text-slate-400" />
-                      <span>{selectedRoomDetails?.property_name || "Properti Kos"}</span>
-                    </p>
+                    <div className="flex items-center gap-2 flex-wrap mt-0.5">
+                      <p className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 flex items-center gap-1 truncate">
+                        <Building className="w-3 h-3 text-slate-400" />
+                        <span>{selectedRoomDetails?.property_name || "Properti Kos"}</span>
+                      </p>
+                      <ChatBookingBadge
+                        chatTier={selectedRoomDetails?.chat_tier}
+                        bookingContext={selectedRoomDetails?.booking_context}
+                      />
+                    </div>
                   </div>
                 </div>
 
-                {/* Privacy Badge */}
-                <div className="hidden sm:flex items-center gap-1.5 px-3 py-1 rounded-full bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800/60 text-[11px] font-bold">
-                  <ShieldCheck className="w-3.5 h-3.5 text-emerald-600" />
-                  <span>Masking Privasi Aktif</span>
-                </div>
+                {/* Realtime Connection Pill */}
+                <RealtimeStatusPill status={connectionStatus} />
               </div>
 
               {/* Chat Messages Body */}
@@ -373,68 +530,40 @@ export default function PartnerChatsPage() {
                     <p className="text-xs">Belum ada pesan. Mulai sapa calon penyewa!</p>
                   </div>
                 ) : (
-                  messages.map((m) => {
-                    const isSelf = m.is_self;
-                    return (
-                      <div
-                        key={m.id}
-                        className={`flex flex-col ${isSelf ? "items-end" : "items-start"}`}
-                      >
-                        <div
-                          className={`max-w-[80%] sm:max-w-md p-3.5 rounded-2xl text-xs sm:text-sm leading-relaxed shadow-xs ${
-                            isSelf
-                              ? "bg-emerald-600 text-white rounded-br-xs"
-                              : "bg-white dark:bg-slate-900 text-slate-800 dark:text-slate-100 border border-slate-200/80 dark:border-slate-800 rounded-bl-xs"
-                          }`}
-                        >
-                          <p className="whitespace-pre-wrap break-words">{m.content}</p>
-                          <div
-                            className={`flex items-center justify-end gap-1 mt-1 text-[10px] ${
-                              isSelf ? "text-emerald-150" : "text-slate-400"
-                            }`}
-                          >
-                            <span>{formatTime(m.created_at)}</span>
-                            {isSelf && (
-                              <CheckCheck
-                                className={`w-3 h-3 ${m.is_read ? "text-emerald-200" : "text-emerald-300"}`}
-                              />
-                            )}
-                          </div>
-                        </div>
-                      </div>
-                    );
-                  })
+                  messages.map((m) => (
+                    <ChatMessageBubble
+                      key={m.id}
+                      message={m}
+                      formatTime={formatTime}
+                      onPreviewImage={setLightboxImage}
+                    />
+                  ))
+                )}
+
+                {isOtherTyping && (
+                  <div className="flex items-start">
+                    <div className="px-3.5 py-2 rounded-2xl rounded-bl-xs bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 text-[11px] font-medium text-slate-500 dark:text-slate-400 flex items-center gap-2 shadow-xs">
+                      <span className="flex gap-1">
+                        <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-bounce" />
+                        <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-bounce [animation-delay:150ms]" />
+                        <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-bounce [animation-delay:300ms]" />
+                      </span>
+                      <span>Penyewa sedang mengetik...</span>
+                    </div>
+                  </div>
                 )}
                 <div ref={messagesEndRef} />
               </div>
 
-              {/* Chat Input Bar */}
-              <form
-                onSubmit={handleSendMessage}
-                className="p-3 sm:p-4 bg-white dark:bg-slate-900 border-t border-slate-200 dark:border-slate-800 flex items-center gap-2 shrink-0"
-              >
-                <input
-                  type="text"
-                  value={inputText}
-                  onChange={(e) => setInputText(e.target.value)}
-                  placeholder="Ketik balasan untuk penyewa..."
-                  className="flex-1 px-4 py-2.5 text-xs sm:text-sm rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-emerald-500"
-                />
-                <button
-                  type="submit"
-                  disabled={!inputText.trim() || isSending}
-                  className="px-4 py-2.5 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white font-bold text-xs sm:text-sm rounded-xl shadow-xs transition-colors flex items-center gap-1.5 cursor-pointer"
-                >
-                  {isSending ? (
-                    <Loader2 className="w-4 h-4 animate-spin" />
-                  ) : (
-                    <>
-                      <Send className="w-4 h-4" />
-                      <span className="hidden sm:inline">Kirim</span>
-                    </>
-                  )}
-                </button>
-              </form>
+              {/* Input & Attachment Composer */}
+              <ChatComposer
+                roomId={selectedRoomId}
+                actorType="OWNER"
+                placeholder="Ketik balasan untuk penyewa..."
+                attachmentReadyText="Siap dikirim ke penyewa"
+                isSending={isSending}
+                onSend={handleSendMessage}
+              />
             </>
           ) : (
             <div className="flex-1 flex flex-col items-center justify-center text-slate-400 p-8 text-center">
@@ -451,6 +580,8 @@ export default function PartnerChatsPage() {
           )}
         </div>
       </div>
+
+      <ChatImageLightbox imageUrl={lightboxImage} onClose={() => setLightboxImage(null)} />
     </div>
   );
 }

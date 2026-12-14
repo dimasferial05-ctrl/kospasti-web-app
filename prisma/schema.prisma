@@ -6,8 +6,9 @@ generator client {
 }
 
 datasource db {
-  provider = "postgresql"
-  url      = env("DATABASE_URL")
+  provider  = "postgresql"
+  url       = env("DATABASE_URL")
+  directUrl = env("DIRECT_URL")
 }
 
 model Owner {
@@ -359,15 +360,17 @@ model ChatRoom {
 }
 
 model ChatMessage {
-  id          String    @id @default(uuid())
-  room_id     String
-  room        ChatRoom  @relation(fields: [room_id], references: [id], onDelete: Cascade)
-  sender_type String    // "USER" | "OWNER" | "SYSTEM"
-  sender_id   String    // user_id atau owner_id
-  content     String    // Isi pesan teks
-  is_read     Boolean   @default(false)
-  read_at     DateTime?
-  created_at  DateTime  @default(now())
+  id              String    @id @default(uuid())
+  room_id         String
+  room            ChatRoom  @relation(fields: [room_id], references: [id], onDelete: Cascade)
+  sender_type     String    // "USER" | "OWNER" | "SYSTEM"
+  sender_id       String    // user_id atau owner_id
+  content         String    // Isi pesan teks
+  attachment_url  String?   // URL foto lampiran (opsional, disimpan di Supabase Storage)
+  attachment_type String?   // "IMAGE" (opsional)
+  is_read         Boolean   @default(false)
+  read_at         DateTime?
+  created_at      DateTime  @default(now())
 
   @@index([room_id, created_at])
 }
