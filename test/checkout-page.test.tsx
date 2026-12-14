@@ -8,6 +8,7 @@ import {
   isBookingPaidStatus,
   isBookingCancelledStatus,
   getSnapNoticeMessage,
+  createStatusPoller,
 } from "../src/lib/checkout-status";
 
 // Mock next/navigation
@@ -115,8 +116,8 @@ describe("Checkout Page Component (/checkout/[bookingId])", () => {
     expect(content).toContain("fetch(`/api/bookings/${bookingId}/snap-token`");
     expect(content).toContain("window.snap.pay");
 
-    // Tombol dinamis & disabled saat processing atau persetujuan belum dicentang
-    expect(content).toMatch(/disabled=\{isProcessing(\s*\|\|\s*!isAgreedToTerms)?\}/);
+    // Tombol dinamis & disabled saat processing, persetujuan belum dicentang, atau pesanan dibatalkan
+    expect(content).toMatch(/disabled=\{isProcessing(\s*\|\|\s*!isAgreedToTerms)?(\s*\|\|\s*isCancelledBooking)?\}/);
     expect(content).toContain("Memproses...");
   });
 
@@ -176,5 +177,101 @@ describe("Checkout Page Component (/checkout/[bookingId])", () => {
     expect(content).toContain('role="alert"');
     expect(content).toContain('aria-live="assertive"');
     expect(content).toContain("Pembayaran Gagal Diproses");
+  });
+
+  describe("Behavioral Polling Status (createStatusPoller)", () => {
+    it("berhenti otomatis ketika status bertransisi PENDING -> PAID", async () => {
+      vi.useFakeTimers();
+      try {
+        const statuses: Array<"PENDING" | "PAID"> = ["PENDING", "PENDING", "PAID"];
+        let callCount = 0;
+        const onStop = vi.fn();
+
+        const poller = createStatusPoller({
+          intervalMs: 3000,
+          maxAttempts: 10,
+          checkStatus: async () => statuses[callCount++] ?? "PAID",
+          onStop,
+        });
+
+        poller.start();
+        await vi.advanceTimersByTimeAsync(0);
+        expect(callCount).toBe(1);
+        expect(onStop).not.toHaveBeenCalled();
+
+        await vi.advanceTimersByTimeAsync(3000);
+        expect(callCount).toBe(2);
+        expect(onStop).not.toHaveBeenCalled();
+
+        await vi.advanceTimersByTimeAsync(3000);
+        expect(callCount).toBe(3);
+        expect(onStop).toHaveBeenCalledTimes(1);
+
+        // Tidak boleh ada request tambahan setelah PAID
+        await vi.advanceTimersByTimeAsync(6000);
+        expect(callCount).toBe(3);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it("berhenti otomatis setelah mencapai batas maxAttempts jika tetap PENDING", async () => {
+      vi.useFakeTimers();
+      try {
+        let callCount = 0;
+        const onStop = vi.fn();
+
+        const poller = createStatusPoller({
+          intervalMs: 3000,
+          maxAttempts: 3,
+          checkStatus: async () => {
+            callCount += 1;
+            return "PENDING";
+          },
+          onStop,
+        });
+
+        poller.start();
+        await vi.advanceTimersByTimeAsync(15000);
+
+        expect(callCount).toBe(3);
+        expect(onStop).toHaveBeenCalledTimes(1);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it("menghentikan timer dan menandai isCancelled saat poller.stop() dipanggil", async () => {
+      vi.useFakeTimers();
+      try {
+        let callCount = 0;
+        let cancelledFlag = false;
+        const onStop = vi.fn();
+
+        const poller = createStatusPoller({
+          intervalMs: 3000,
+          maxAttempts: 5,
+          checkStatus: async (isCancelled) => {
+            callCount += 1;
+            cancelledFlag = isCancelled();
+            return "PENDING";
+          },
+          onStop,
+        });
+
+        poller.start();
+        await vi.advanceTimersByTimeAsync(0);
+        expect(callCount).toBe(1);
+        expect(cancelledFlag).toBe(false);
+
+        poller.stop();
+        expect(onStop).toHaveBeenCalledTimes(1);
+
+        await vi.advanceTimersByTimeAsync(10000);
+        expect(callCount).toBe(1);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
   });
 });

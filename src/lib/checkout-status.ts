@@ -49,3 +49,61 @@ export function getSnapNoticeMessage(event: SnapCallbackEvent): {
       "Tagihan pembayaran sedang aktif di Midtrans. Selesaikan pembayaran Anda di e-Wallet / m-Banking, lalu sistem akan memperbarui status secara otomatis atau klik 'Periksa Status Pembayaran'.",
   };
 }
+
+export type PollBookingResult = "PAID" | "CANCELLED" | "PENDING";
+
+export interface StatusPollerOptions {
+  checkStatus: (isCancelled: () => boolean) => Promise<PollBookingResult>;
+  intervalMs?: number;
+  maxAttempts?: number;
+  onStop?: () => void;
+}
+
+/**
+ * Helper polling sekuensial (chained setTimeout) agar request tidak pernah tumpang tindih
+ * dan langsung berhenti saat status PAID/CANCELLED, mencapai batas percobaan, atau di-stop.
+ */
+export function createStatusPoller({
+  checkStatus,
+  intervalMs = 3000,
+  maxAttempts = 10,
+  onStop,
+}: StatusPollerOptions): { start: () => void; stop: () => void } {
+  let stopped = false;
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  let attempts = 0;
+
+  const stop = () => {
+    if (stopped) return;
+    stopped = true;
+    if (timer) {
+      clearTimeout(timer);
+      timer = null;
+    }
+    onStop?.();
+  };
+
+  const runAttempt = async () => {
+    if (stopped) return;
+    attempts += 1;
+
+    const result = await checkStatus(() => stopped);
+    if (stopped) return;
+
+    if (result !== "PENDING" || attempts >= maxAttempts) {
+      stop();
+      return;
+    }
+
+    timer = setTimeout(() => {
+      void runAttempt();
+    }, intervalMs);
+  };
+
+  const start = () => {
+    if (stopped) return;
+    void runAttempt();
+  };
+
+  return { start, stop };
+}

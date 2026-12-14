@@ -24,6 +24,7 @@ import {
   isBookingPaidStatus,
   isBookingCancelledStatus,
   getSnapNoticeMessage,
+  createStatusPoller,
   type SnapCallbackEvent,
 } from "@/lib/checkout-status";
 
@@ -107,22 +108,19 @@ export default function CheckoutPage() {
   const [isProcessing, setIsProcessing] = useState(false);
   const [paymentError, setPaymentError] = useState<string | null>(null);
   const [isAgreedToTerms, setIsAgreedToTerms] = useState<boolean>(false);
-  const [isPendingPayment, setIsPendingPayment] = useState<boolean>(false);
   const [pendingTitle, setPendingTitle] = useState<string>("Menunggu Pembayaran");
   const [pendingNotice, setPendingNotice] = useState<string | null>(null);
   const [isCheckingStatus, setIsCheckingStatus] = useState<boolean>(false);
   const [isPolling, setIsPolling] = useState<boolean>(false);
 
-  const pollTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
-  const pollAttemptsRef = useRef<number>(0);
+  const pollerRef = useRef<{ stop: () => void } | null>(null);
   const isMountedRef = useRef<boolean>(true);
 
   const stopPolling = useCallback(() => {
-    if (pollTimerRef.current) {
-      clearInterval(pollTimerRef.current);
-      pollTimerRef.current = null;
+    if (pollerRef.current) {
+      pollerRef.current.stop();
+      pollerRef.current = null;
     }
-    pollAttemptsRef.current = 0;
     if (isMountedRef.current) {
       setIsPolling(false);
     }
@@ -132,9 +130,9 @@ export default function CheckoutPage() {
     isMountedRef.current = true;
     return () => {
       isMountedRef.current = false;
-      if (pollTimerRef.current) {
-        clearInterval(pollTimerRef.current);
-        pollTimerRef.current = null;
+      if (pollerRef.current) {
+        pollerRef.current.stop();
+        pollerRef.current = null;
       }
     };
   }, []);
@@ -185,12 +183,17 @@ export default function CheckoutPage() {
   }, [bookingId, router]);
 
   const syncBookingStatus = useCallback(
-    async ({ silent = false }: { silent?: boolean } = {}): Promise<"PAID" | "CANCELLED" | "PENDING"> => {
+    async ({
+      silent = false,
+      isCancelled,
+    }: { silent?: boolean; isCancelled?: () => boolean } = {}): Promise<
+      "PAID" | "CANCELLED" | "PENDING"
+    > => {
       if (!bookingId) return "PENDING";
       try {
         const res = await fetch(`/api/bookings/${bookingId}`, { cache: "no-store" });
         const data = await res.json().catch(() => null);
-        if (!res.ok || !data?.data || !isMountedRef.current) {
+        if (!res.ok || !data?.data || !isMountedRef.current || isCancelled?.()) {
           return "PENDING";
         }
 
@@ -201,7 +204,6 @@ export default function CheckoutPage() {
           setBooking(latest);
           setPendingNotice(null);
           setPaymentError(null);
-          setIsPendingPayment(false);
           router.replace(`/receipt/${bookingId}`);
           return "PAID";
         }
@@ -210,7 +212,6 @@ export default function CheckoutPage() {
           stopPolling();
           setBooking(latest);
           setPendingNotice(null);
-          setIsPendingPayment(false);
           setPaymentError(
             "Pesanan ini telah dibatalkan atau kedaluwarsa. Silakan buat pesanan baru jika masih membutuhkan kamar."
           );
@@ -239,19 +240,21 @@ export default function CheckoutPage() {
       setPendingTitle(notice.title);
       setPendingNotice(notice.description);
       setPaymentError(null);
-      setIsPendingPayment(true);
       setIsPolling(true);
-      pollAttemptsRef.current = 0;
 
-      void syncBookingStatus({ silent: true });
-
-      pollTimerRef.current = setInterval(async () => {
-        pollAttemptsRef.current += 1;
-        const statusResult = await syncBookingStatus({ silent: true });
-        if (statusResult !== "PENDING" || pollAttemptsRef.current >= 10) {
-          stopPolling();
-        }
-      }, 3000);
+      const poller = createStatusPoller({
+        intervalMs: 3000,
+        maxAttempts: 10,
+        checkStatus: (isCancelled) =>
+          syncBookingStatus({ silent: true, isCancelled }),
+        onStop: () => {
+          if (isMountedRef.current) {
+            setIsPolling(false);
+          }
+        },
+      });
+      pollerRef.current = poller;
+      poller.start();
     },
     [stopPolling, syncBookingStatus]
   );
@@ -333,6 +336,7 @@ export default function CheckoutPage() {
   const adminFee = booking?.pricing?.adminFee ?? 5000;
   const securityDeposit = booking?.pricing?.securityDeposit ?? 0;
   const totalPrice = booking?.pricing?.totalPrice ?? rentPrice + adminFee + securityDeposit;
+  const isCancelledBooking = isBookingCancelledStatus(booking?.status);
 
   if (booking && isBookingPaidStatus(booking.status)) {
     return (
@@ -677,8 +681,8 @@ export default function CheckoutPage() {
                     <button
                       type="button"
                       onClick={handlePay}
-                      disabled={isProcessing}
-                      className="inline-flex items-center gap-1 px-3 py-1.5 bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-700 font-medium text-xs rounded-lg transition-colors cursor-pointer"
+                      disabled={isProcessing || !isAgreedToTerms || isCancelledBooking}
+                      className="inline-flex items-center gap-1 px-3 py-1.5 bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-700 disabled:opacity-50 disabled:cursor-not-allowed font-medium text-xs rounded-lg transition-colors cursor-pointer"
                     >
                       Ganti Metode Pembayaran
                     </button>
@@ -760,7 +764,7 @@ export default function CheckoutPage() {
               <button
                 type="button"
                 onClick={handlePay}
-                disabled={isProcessing || !isAgreedToTerms}
+                disabled={isProcessing || !isAgreedToTerms || isCancelledBooking}
                 data-testid="pay-button"
                 className="w-full py-3.5 px-4 bg-emerald-600 hover:bg-emerald-700 active:bg-emerald-800 text-white font-bold rounded-xl transition-all shadow-md shadow-emerald-500/20 disabled:opacity-50 disabled:cursor-not-allowed flex items-center justify-center gap-2 cursor-pointer"
               >
@@ -781,26 +785,28 @@ export default function CheckoutPage() {
                 )}
               </button>
 
-              {/* Tombol Sekunder: Cek Status Manual (Selalu Tersedia) */}
-              <button
-                type="button"
-                onClick={handleCheckStatus}
-                disabled={isCheckingStatus || isProcessing}
-                data-testid="check-status-button"
-                className="mt-2.5 w-full py-2.5 px-4 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200/80 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 font-semibold text-xs sm:text-sm rounded-xl border border-slate-200/80 dark:border-slate-700 transition-all active:scale-95 disabled:opacity-50 flex items-center justify-center gap-2 cursor-pointer"
-              >
-                {isCheckingStatus ? (
-                  <>
-                    <Loader2 className="w-4 h-4 animate-spin" />
-                    <span>Memeriksa Status...</span>
-                  </>
-                ) : (
-                  <>
-                    <RefreshCw className="w-4 h-4" />
-                    <span>Periksa Status Pembayaran</span>
-                  </>
-                )}
-              </button>
+              {/* Tombol Sekunder: Cek Status Manual (ditampilkan saat banner pending belum muncul) */}
+              {!pendingNotice && (
+                <button
+                  type="button"
+                  onClick={handleCheckStatus}
+                  disabled={isCheckingStatus || isProcessing}
+                  data-testid="check-status-button"
+                  className="mt-2.5 w-full py-2.5 px-4 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200/80 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 font-semibold text-xs sm:text-sm rounded-xl border border-slate-200/80 dark:border-slate-700 transition-all active:scale-95 disabled:opacity-50 flex items-center justify-center gap-2 cursor-pointer"
+                >
+                  {isCheckingStatus ? (
+                    <>
+                      <Loader2 className="w-4 h-4 animate-spin" />
+                      <span>Memeriksa Status...</span>
+                    </>
+                  ) : (
+                    <>
+                      <RefreshCw className="w-4 h-4" />
+                      <span>Periksa Status Pembayaran</span>
+                    </>
+                  )}
+                </button>
+              )}
 
               {/* Petunjuk Lembut jika Belum Dicentang */}
               {!isAgreedToTerms && !isProcessing && (
