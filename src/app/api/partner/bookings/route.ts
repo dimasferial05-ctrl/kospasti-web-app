@@ -70,6 +70,10 @@ export async function GET() {
           select: {
             id: true,
             amount: true,
+            gross_amount: true,
+            platform_fee: true,
+            net_amount: true,
+            payout_type: true,
             status: true,
             payout_method_snapshot: true,
             processed_at: true,

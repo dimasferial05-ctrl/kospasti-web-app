@@ -21,6 +21,7 @@ import {
 import Link from "next/link";
 import { ExportFinancialModal } from "@/components/partner/ExportFinancialModal";
 import { PayoutInvoiceModal } from "@/components/partner/PayoutInvoiceModal";
+import { resolvePayoutMetrics } from "@/lib/payout-metrics";
 
 interface PayoutRecord {
   id: string;
@@ -31,6 +32,8 @@ interface PayoutRecord {
   gross_amount?: number;
   platform_fee?: number;
   net_amount?: number;
+  commission_rate?: number | null;
+  commission_amount?: number | null;
   status: string;
   payout_method_snapshot: string | null;
   processed_at: string | null;
@@ -43,10 +46,32 @@ interface PayoutRecord {
     student_whatsapp: string;
     move_in_date: string;
     checkin_confirmed_at: string | null;
+    is_renewal?: boolean;
+    commission_rate?: number | null;
+    commission_amount?: number | null;
     property: {
       id: string;
       name: string;
     };
+  } | null;
+  invoice?: {
+    id: string;
+    invoice_number: string;
+    month_period: number;
+    booking?: {
+      student_name: string;
+      move_in_date?: string;
+      checkin_confirmed_at?: string | null;
+      property?: {
+        id: string;
+        name: string;
+      } | null;
+    } | null;
+  } | null;
+  batch?: {
+    id: string;
+    batch_code: string;
+    status: string;
   } | null;
 }
 
@@ -112,20 +137,7 @@ export default function PartnerPayoutsPage() {
     });
   };
 
-  const getPayoutMetrics = (p: PayoutRecord) => {
-    const hasExplicitBreakdown = (p.gross_amount ?? 0) > 0 && (p.net_amount ?? 0) > 0;
-    const gross = (p.gross_amount ?? 0) > 0 ? p.gross_amount! : p.amount || 0;
-    const isRenewal = p.payout_type === "MONTHLY_RENEWAL";
-    const fee = hasExplicitBreakdown
-      ? p.platform_fee ?? 0
-      : isRenewal
-      ? 0
-      : p.platform_fee && p.platform_fee > 0
-      ? p.platform_fee
-      : Math.round(gross * 0.05);
-    const net = (p.net_amount ?? 0) > 0 ? p.net_amount! : Math.max(0, gross - fee);
-    return { gross, fee, net };
-  };
+  const getPayoutMetrics = (p: PayoutRecord) => resolvePayoutMetrics(p);
 
   const totalGross = payouts.reduce((acc, curr) => acc + getPayoutMetrics(curr).gross, 0);
   const totalPlatformFee = payouts.reduce((acc, curr) => acc + getPayoutMetrics(curr).fee, 0);
@@ -320,20 +332,46 @@ export default function PartnerPayoutsPage() {
                       <td className="py-4 px-6 space-y-1">
                         <div className="font-bold text-slate-900 dark:text-white flex items-center gap-2">
                           <User className="w-3.5 h-3.5 text-slate-400" />
-                          {p.booking?.student_name || "Penyewa Kos"}
+                          {p.booking?.student_name ||
+                            p.invoice?.booking?.student_name ||
+                            "Penyewa Kos"}
                         </div>
                         <div className="text-xs text-slate-500 dark:text-slate-400 flex items-center gap-1.5">
                           <Building2 className="w-3 h-3" />
-                          {p.booking?.property?.name || "-"}
+                          {p.booking?.property?.name ||
+                            p.invoice?.booking?.property?.name ||
+                            "-"}
                         </div>
+                        {(p.invoice?.invoice_number || p.batch?.batch_code) && (
+                          <div className="flex flex-wrap items-center gap-1 pt-0.5">
+                            {p.invoice?.invoice_number && (
+                              <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300">
+                                {p.invoice.invoice_number}
+                              </span>
+                            )}
+                            {p.batch?.batch_code && (
+                              <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300">
+                                {p.batch.batch_code}
+                              </span>
+                            )}
+                          </div>
+                        )}
                       </td>
 
                       <td className="py-4 px-4 text-xs text-slate-600 dark:text-slate-300 whitespace-nowrap">
                         <div className="font-medium">
-                          {formatDate(p.booking?.checkin_confirmed_at || p.booking?.move_in_date)}
+                          {formatDate(
+                            p.booking?.checkin_confirmed_at ||
+                              p.booking?.move_in_date ||
+                              p.invoice?.booking?.checkin_confirmed_at ||
+                              p.invoice?.booking?.move_in_date
+                          )}
                         </div>
                         <span className="text-[11px] text-slate-400">
-                          {p.booking?.checkin_confirmed_at ? "Dikonfirmasi Mitra" : "Jadwal Masuk"}
+                          {p.booking?.checkin_confirmed_at ||
+                          p.invoice?.booking?.checkin_confirmed_at
+                            ? "Dikonfirmasi Mitra"
+                            : "Jadwal Masuk"}
                         </span>
                       </td>
 
@@ -342,7 +380,18 @@ export default function PartnerPayoutsPage() {
                       </td>
 
                       <td className="py-4 px-4 text-right font-medium text-indigo-600 dark:text-indigo-400 text-xs whitespace-nowrap">
-                        - {formatRupiah(metrics.fee)}
+                        <div>- {formatRupiah(metrics.fee)}</div>
+                        <span
+                          className={`inline-block mt-0.5 text-[10px] font-semibold px-1.5 py-0.5 rounded-full ${
+                            metrics.isRenewal && metrics.commissionPercent === 0
+                              ? "bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300"
+                              : "bg-indigo-50 dark:bg-indigo-950/50 text-indigo-600 dark:text-indigo-300"
+                          }`}
+                        >
+                          {metrics.isRenewal
+                            ? `Perpanjangan • ${metrics.commissionPercent}%`
+                            : `Komisi ${metrics.commissionPercent}%`}
+                        </span>
                       </td>
 
                       <td className="py-4 px-4 text-right font-extrabold text-emerald-600 dark:text-emerald-400 text-sm whitespace-nowrap">
@@ -383,14 +432,16 @@ export default function PartnerPayoutsPage() {
           allBookings.length > 0
             ? allBookings
             : payouts.map((p) => ({
-                id: p.booking_id || p.id,
-                student_name: p.booking?.student_name,
+                id: p.booking_id || p.invoice_id || p.id,
+                student_name:
+                  p.booking?.student_name || p.invoice?.booking?.student_name,
                 student_whatsapp: p.booking?.student_whatsapp,
-                move_in_date: p.booking?.move_in_date,
+                move_in_date:
+                  p.booking?.move_in_date || p.invoice?.booking?.move_in_date,
                 created_at: p.created_at,
-                amount: p.amount,
+                amount: p.gross_amount || p.amount,
                 status: p.status === "PAYOUT_PAID" ? "COMPLETED" : "PAYOUT_PENDING",
-                property: p.booking?.property,
+                property: p.booking?.property || p.invoice?.booking?.property,
                 payout: p,
               }))
         }

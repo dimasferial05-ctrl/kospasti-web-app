@@ -134,13 +134,13 @@ export function PrintableFinancialStatement({
 
             <div className="p-3.5 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-900/40">
               <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider block">
-                Biaya Admin Platform
+                Komisi Platform
               </span>
               <p className="text-base sm:text-lg font-black text-slate-600 dark:text-slate-300 mt-1">
                 {formatRupiah(summary.total_admin_fee)}
               </p>
-              <span className="text-[10px] text-emerald-600 font-semibold">
-                Bebas potongan mitra
+              <span className="text-[10px] text-indigo-600 font-semibold">
+                5% bulan ke-1 &bull; 0% perpanjangan
               </span>
             </div>
 

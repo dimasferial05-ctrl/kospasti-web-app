@@ -147,7 +147,7 @@ export async function GET(
         }).catch(() => null)
       : null;
 
-    const isRenewal = Boolean(priorBooking);
+    const isRenewal = Boolean(booking.is_renewal || priorBooking);
 
     const invoiceDateStr = new Date(booking.created_at)
       .toISOString()
@@ -163,6 +163,8 @@ export async function GET(
           invoiceNumber,
           isRenewal,
           priorBookingId: priorBooking?.id || null,
+          commissionRate: booking.commission_rate ?? null,
+          commissionAmount: booking.commission_amount ?? null,
           studentName: booking.student_name,
           studentWhatsapp: booking.student_whatsapp,
           studentEmail: booking.user?.email || null,
