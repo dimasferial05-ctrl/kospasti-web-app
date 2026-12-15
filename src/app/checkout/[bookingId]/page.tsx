@@ -185,32 +185,57 @@ export default function CheckoutPage() {
   const syncBookingStatus = useCallback(
     async ({
       silent = false,
+      activeSync = false,
       isCancelled,
-    }: { silent?: boolean; isCancelled?: () => boolean } = {}): Promise<
-      "PAID" | "CANCELLED" | "PENDING"
-    > => {
+    }: {
+      silent?: boolean;
+      activeSync?: boolean;
+      isCancelled?: () => boolean;
+    } = {}): Promise<"PAID" | "CANCELLED" | "PENDING"> => {
       if (!bookingId) return "PENDING";
       try {
-        const res = await fetch(`/api/bookings/${bookingId}`, { cache: "no-store" });
+        const endpoint = activeSync
+          ? `/api/bookings/${bookingId}/sync-status`
+          : `/api/bookings/${bookingId}`;
+        const res = await fetch(endpoint, { cache: "no-store" });
         const data = await res.json().catch(() => null);
-        if (!res.ok || !data?.data || !isMountedRef.current || isCancelled?.()) {
+        if (!isMountedRef.current || isCancelled?.()) {
           return "PENDING";
         }
 
-        const latest = data.data as BookingDetail;
+        if (!res.ok || !data?.data) {
+          if (!silent) {
+            setPendingTitle("Menunggu Konfirmasi Gateway");
+            setPendingNotice(
+              data?.error ||
+                "Belum dapat menghubungi gateway pembayaran saat ini. Silakan coba klik 'Periksa Status Pembayaran' beberapa saat lagi."
+            );
+          }
+          return "PENDING";
+        }
 
-        if (isBookingPaidStatus(latest.status)) {
+        const latestStatus = String(data.data.status || "");
+
+        if (isBookingPaidStatus(latestStatus)) {
           stopPolling();
-          setBooking(latest);
+          if (!activeSync) {
+            setBooking(data.data as BookingDetail);
+          } else {
+            setBooking((prev) => (prev ? { ...prev, status: latestStatus } : prev));
+          }
           setPendingNotice(null);
           setPaymentError(null);
           router.replace(`/receipt/${bookingId}`);
           return "PAID";
         }
 
-        if (isBookingCancelledStatus(latest.status)) {
+        if (isBookingCancelledStatus(latestStatus)) {
           stopPolling();
-          setBooking(latest);
+          if (!activeSync) {
+            setBooking(data.data as BookingDetail);
+          } else {
+            setBooking((prev) => (prev ? { ...prev, status: latestStatus } : prev));
+          }
           setPendingNotice(null);
           setPaymentError(
             "Pesanan ini telah dibatalkan atau kedaluwarsa. Silakan buat pesanan baru jika masih membutuhkan kamar."
@@ -221,7 +246,8 @@ export default function CheckoutPage() {
         if (!silent) {
           setPendingTitle("Menunggu Konfirmasi Gateway");
           setPendingNotice(
-            "Pembayaran belum terverifikasi dari gateway. Jika Anda telah selesai bayar di QRIS / Bank, mohon tunggu beberapa saat untuk pembaruan webhook atau klik 'Periksa Status Pembayaran'."
+            (activeSync && typeof data?.message === "string" && data.message) ||
+              "Pembayaran belum terverifikasi dari gateway. Jika Anda telah selesai bayar di QRIS / Bank, mohon tunggu beberapa saat untuk pembaruan webhook atau klik 'Periksa Status Pembayaran'."
           );
         }
         return "PENDING";
@@ -263,7 +289,7 @@ export default function CheckoutPage() {
     setIsCheckingStatus(true);
     setPaymentError(null);
     try {
-      await syncBookingStatus({ silent: false });
+      await syncBookingStatus({ silent: false, activeSync: true });
     } finally {
       if (isMountedRef.current) {
         setIsCheckingStatus(false);
