@@ -247,6 +247,7 @@ export default function BookingReceiptPage() {
 
   const isPaid = isBookingPaidStatus(booking.status);
   const normalizedStatus = (booking.status || "PENDING").toUpperCase();
+  const isPendingPayment = normalizedStatus === "PENDING";
   const isTerminalCancelled = ["CANCELLED", "REJECTED", "REFUNDED"].includes(
     normalizedStatus
   );
@@ -284,18 +285,20 @@ export default function BookingReceiptPage() {
         <button
           type="button"
           onClick={() => {
-            if (isPaid) {
-              router.push("/profil?tab=bookings");
-            } else if (booking?.id) {
+            if (!isPaid && isPendingPayment && booking?.id) {
               router.push(`/checkout/${booking.id}`);
             } else {
-              router.back();
+              router.push("/profil?tab=bookings");
             }
           }}
           className="inline-flex items-center gap-2 px-4 py-2 bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 border border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-200 text-xs sm:text-sm font-semibold rounded-xl shadow-xs transition-colors cursor-pointer"
         >
           <ArrowLeft className="w-4 h-4" />
-          <span>{isPaid ? "Ke Riwayat Pesanan" : "Kembali ke Pembayaran"}</span>
+          <span>
+            {!isPaid && isPendingPayment
+              ? "Kembali ke Pembayaran"
+              : "Ke Riwayat Pesanan"}
+          </span>
         </button>
 
         <div className="flex items-center gap-2.5">
@@ -327,7 +330,7 @@ export default function BookingReceiptPage() {
               </p>
             </div>
           </div>
-          {!isTerminalCancelled && (
+          {isPendingPayment && !isTerminalCancelled && (
             <button
               type="button"
               onClick={() => router.push(`/checkout/${booking.id}`)}
@@ -407,7 +410,9 @@ export default function BookingReceiptPage() {
               >
                 <div className="text-sm tracking-widest font-black leading-tight">BELUM LUNAS</div>
                 <div className="text-[8px] sm:text-[9px] font-bold tracking-tight text-amber-600 print:text-amber-700 mt-0.5">
-                  MENUNGGU PEMBAYARAN (PENDING)
+                  {isPendingPayment
+                    ? "MENUNGGU PEMBAYARAN (PENDING)"
+                    : `STATUS: ${normalizedStatus}`}
                 </div>
                 <div className="text-[7px] text-slate-400 print:text-slate-500 tracking-wider">
                   KOSPASTI OFFICIAL &bull; ESCROW DIJAMIN 12 JAM

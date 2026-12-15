@@ -432,14 +432,16 @@ export default function PartnerPayoutsPage() {
           allBookings.length > 0
             ? allBookings
             : payouts.map((p) => ({
-                id: p.booking_id || p.id,
-                student_name: p.booking?.student_name,
+                id: p.booking_id || p.invoice_id || p.id,
+                student_name:
+                  p.booking?.student_name || p.invoice?.booking?.student_name,
                 student_whatsapp: p.booking?.student_whatsapp,
-                move_in_date: p.booking?.move_in_date,
+                move_in_date:
+                  p.booking?.move_in_date || p.invoice?.booking?.move_in_date,
                 created_at: p.created_at,
-                amount: p.amount,
+                amount: p.gross_amount || p.amount,
                 status: p.status === "PAYOUT_PAID" ? "COMPLETED" : "PAYOUT_PENDING",
-                property: p.booking?.property,
+                property: p.booking?.property || p.invoice?.booking?.property,
                 payout: p,
               }))
         }

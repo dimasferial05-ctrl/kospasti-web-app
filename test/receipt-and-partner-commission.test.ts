@@ -88,6 +88,8 @@ describe("Receipt Paid Statuses & Partner Commission Consistency (PAY-11 / #473)
       expect(content).toContain('data-testid="official-signature"');
       expect(content).toContain("KOSPASTI VERIFIED");
       expect(content).toContain("Tertandatangani Secara Digital");
+      expect(content).toContain("isPendingPayment");
+      expect(content).toContain("STATUS: ${normalizedStatus}");
     });
 
     it("endpoint GET /api/bookings/[id] menghormati flag booking.is_renewal dari database", () => {
@@ -139,6 +141,30 @@ describe("Receipt Paid Statuses & Partner Commission Consistency (PAY-11 / #473)
         commissionRate: 0,
         commissionPercent: 0,
         isRenewal: true,
+      });
+    });
+
+    it("resolvePayoutMetrics() tetap memakai commission_rate 5% pada data legacy PostgreSQL meski Booking.commission_amount bernilai @default(0)", () => {
+      const metrics = resolvePayoutMetrics({
+        payout_type: "INITIAL_BOOKING",
+        amount: 2000000,
+        gross_amount: 0,
+        platform_fee: 0,
+        net_amount: 0,
+        booking: {
+          is_renewal: false,
+          commission_rate: 0.05,
+          commission_amount: 0,
+        },
+      });
+
+      expect(metrics).toEqual({
+        gross: 2000000,
+        fee: 100000,
+        net: 1900000,
+        commissionRate: 0.05,
+        commissionPercent: 5,
+        isRenewal: false,
       });
     });
 

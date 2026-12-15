@@ -48,19 +48,21 @@ export function resolvePayoutMetrics(p: PayoutMetricsInput): ResolvedPayoutMetri
     (hasExplicitBreakdown || p.platform_fee > 0 || isRenewal)
   ) {
     fee = Math.max(0, p.platform_fee);
-  } else if (typeof p.commission_amount === "number") {
-    fee = Math.max(0, p.commission_amount);
-  } else if (typeof p.booking?.commission_amount === "number") {
-    fee = Math.max(0, p.booking.commission_amount);
+  } else if (isRenewal) {
+    fee = 0;
+  } else if (typeof p.commission_amount === "number" && p.commission_amount > 0) {
+    fee = p.commission_amount;
+  } else if (
+    typeof p.booking?.commission_amount === "number" &&
+    p.booking.commission_amount > 0
+  ) {
+    fee = p.booking.commission_amount;
   } else if (typeof p.commission_rate === "number") {
     fee = Math.max(0, Math.round(gross * p.commission_rate));
   } else if (typeof p.booking?.commission_rate === "number") {
     fee = Math.max(0, Math.round(gross * p.booking.commission_rate));
   } else {
-    const fallbackRate = isRenewal
-      ? PAYOUT_RENEWAL_COMMISSION_RATE
-      : PAYOUT_INITIAL_COMMISSION_RATE;
-    fee = Math.max(0, Math.round(gross * fallbackRate));
+    fee = Math.max(0, Math.round(gross * PAYOUT_INITIAL_COMMISSION_RATE));
   }
 
   const net =
