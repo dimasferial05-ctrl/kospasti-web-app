@@ -36,6 +36,12 @@ export function createMockPrisma() {
     visitSchedule: createModelMock(),
     chatRoom: createModelMock(),
     chatMessage: createModelMock(),
+    invoice: createModelMock(),
+    payoutBatch: createModelMock(),
+    roomUnit: createModelMock(),
+    checkinInspection: createModelMock(),
+    tenantIdentityVerification: createModelMock(),
+    webhookEvent: createModelMock(),
     $transaction: vi.fn().mockImplementation(async (arg: unknown) => {
       if (Array.isArray(arg)) {
         return Promise.all(arg);

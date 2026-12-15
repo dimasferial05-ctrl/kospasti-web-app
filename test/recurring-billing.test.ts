@@ -364,6 +364,13 @@ describe("Sistem Penagihan & Invoice Sewa Bulanan Otomatis (Recurring Billing)",
         owner: { id: "owner-1" },
       };
 
+      vi.spyOn(prisma.webhookEvent, "findUnique").mockResolvedValue(null);
+      vi.spyOn(prisma.webhookEvent, "create").mockResolvedValue({
+        id: "evt-inv-1",
+      } as any);
+      vi.spyOn(prisma.webhookEvent, "update").mockResolvedValue({
+        id: "evt-inv-1",
+      } as any);
       vi.spyOn(prisma.invoice, "findFirst").mockResolvedValue(mockInvoice as any);
       const updateSpy = vi.spyOn(prisma.invoice, "update").mockResolvedValue({} as any);
       const waSpy = vi.spyOn(whatsappLib, "sendWhatsAppMessage");
