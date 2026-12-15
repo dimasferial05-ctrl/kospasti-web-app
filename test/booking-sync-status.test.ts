@@ -385,6 +385,88 @@ describe("Midtrans Core API Get Status & Sinkronisasi Aktif (PAY-07)", () => {
           paymentGatewayRef: "trx-settle-1",
         })
       );
+      // Pastikan existingBooking tidak diteruskan agar status terbaru dibaca dari DB
+      expect(
+        (fulfillSpy.mock.calls[0]?.[0] as Record<string, unknown>)
+          ?.existingBooking
+      ).toBeUndefined();
+    });
+
+    it("mengonversi settlement_time format WIB Midtrans tanpa offset ke waktu +07:00 yang akurat", async () => {
+      mockCookies({ user_token: "valid-user-jwt" });
+      vi.spyOn(authLib, "verifyUserToken").mockResolvedValueOnce({
+        userId: "user-1",
+      } as never);
+      vi.spyOn(prisma.booking, "findUnique").mockResolvedValueOnce(
+        makeBookingFixture() as never
+      );
+
+      vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            status_code: "200",
+            order_id: "bkg-sync-1__m1abc",
+            transaction_id: "trx-wib-1",
+            transaction_status: "settlement",
+            payment_type: "qris",
+            gross_amount: "1005000.00",
+            settlement_time: "2026-12-15 10:00:00",
+          }),
+          { status: 200 }
+        )
+      );
+
+      const fulfillSpy = vi
+        .spyOn(fulfillmentLib, "fulfillPaidBooking")
+        .mockResolvedValueOnce({
+          success: true,
+          alreadyPaid: false,
+          data: { id: "bkg-sync-1", status: "PAID" },
+        });
+
+      const res = await handleSyncStatus(
+        new Request("http://localhost:3000/api/bookings/bkg-sync-1/sync-status"),
+        { params: Promise.resolve({ id: "bkg-sync-1" }) }
+      );
+      const body = await res.json();
+
+      expect(res.status).toBe(200);
+      expect(body.data.paidAt).toBe("2026-12-15T03:00:00.000Z");
+      expect(fulfillSpy.mock.calls[0]?.[0]?.paidAt?.toISOString()).toBe(
+        "2026-12-15T03:00:00.000Z"
+      );
+    });
+
+    it("menolak 422 jika gross_amount bernilai null saat status Midtrans PAID", async () => {
+      mockCookies({ user_token: "valid-user-jwt" });
+      vi.spyOn(authLib, "verifyUserToken").mockResolvedValueOnce({
+        userId: "user-1",
+      } as never);
+      vi.spyOn(prisma.booking, "findUnique").mockResolvedValueOnce(
+        makeBookingFixture() as never
+      );
+
+      vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            status_code: "200",
+            order_id: "bkg-sync-1__m1abc",
+            transaction_id: "trx-null-amount",
+            transaction_status: "settlement",
+            gross_amount: null,
+          }),
+          { status: 200 }
+        )
+      );
+
+      const fulfillSpy = vi.spyOn(fulfillmentLib, "fulfillPaidBooking");
+      const res = await handleSyncStatus(
+        new Request("http://localhost:3000/api/bookings/bkg-sync-1/sync-status"),
+        { params: Promise.resolve({ id: "bkg-sync-1" }) }
+      );
+
+      expect(res.status).toBe(422);
+      expect(fulfillSpy).not.toHaveBeenCalled();
     });
 
     it("mengubah PENDING ke PAID saat Midtrans menjawab capture + fraud_status accept", async () => {
@@ -525,6 +607,7 @@ describe("Midtrans Core API Get Status & Sinkronisasi Aktif (PAY-07)", () => {
         )
       );
 
+      const bookingUpdateManySpy = vi.fn().mockResolvedValue({ count: 1 });
       const propUpdateSpy = vi.fn().mockResolvedValue({});
       const rtUpdateSpy = vi.fn().mockResolvedValue({});
 
@@ -532,7 +615,7 @@ describe("Midtrans Core API Get Status & Sinkronisasi Aktif (PAY-07)", () => {
         (async (cb: (tx: Record<string, unknown>) => Promise<unknown>) => {
           return cb({
             booking: {
-              updateMany: vi.fn().mockResolvedValue({ count: 1 }),
+              updateMany: bookingUpdateManySpy,
             },
             property: { update: propUpdateSpy },
             roomType: { update: rtUpdateSpy },
@@ -550,8 +633,60 @@ describe("Midtrans Core API Get Status & Sinkronisasi Aktif (PAY-07)", () => {
       expect(res.status).toBe(200);
       expect(body.synced).toBe(true);
       expect(body.data.status).toBe("CANCELLED");
+      expect(bookingUpdateManySpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: {
+            id: "bkg-sync-1",
+            status: "PENDING",
+            latest_order_id: "bkg-sync-1__m1abc",
+          },
+        })
+      );
       expect(propUpdateSpy).toHaveBeenCalledTimes(1);
       expect(rtUpdateSpy).toHaveBeenCalledTimes(1);
+    });
+
+    it("mengembalikan status aktual DB (PAID) jika cancelCount === 0 akibat race condition", async () => {
+      mockCookies({ user_token: "valid-user-jwt" });
+      vi.spyOn(authLib, "verifyUserToken").mockResolvedValueOnce({
+        userId: "user-1",
+      } as never);
+      vi.spyOn(prisma.booking, "findUnique")
+        .mockResolvedValueOnce(makeBookingFixture() as never)
+        .mockResolvedValueOnce(makeBookingFixture({ status: "PAID" }) as never);
+
+      vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            status_code: "202",
+            order_id: "bkg-sync-1__m1abc",
+            transaction_id: "trx-exp-race",
+            transaction_status: "expire",
+            gross_amount: "1005000.00",
+          }),
+          { status: 200 }
+        )
+      );
+
+      vi.spyOn(prisma, "$transaction").mockImplementationOnce(
+        (async (cb: (tx: Record<string, unknown>) => Promise<unknown>) => {
+          return cb({
+            booking: {
+              updateMany: vi.fn().mockResolvedValue({ count: 0 }),
+            },
+          });
+        }) as never
+      );
+
+      const res = await handleSyncStatus(
+        new Request("http://localhost:3000/api/bookings/bkg-sync-1/sync-status"),
+        { params: Promise.resolve({ id: "bkg-sync-1" }) }
+      );
+      const body = await res.json();
+
+      expect(res.status).toBe(200);
+      expect(body.synced).toBe(false);
+      expect(body.data.status).toBe("PAID");
     });
 
     it("tidak memulihkan stok kamar saat expire terjadi pada booking perpanjangan (is_renewal: true)", async () => {

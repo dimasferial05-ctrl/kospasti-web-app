@@ -13,6 +13,16 @@ import {
 } from "@/lib/midtrans-webhook";
 import { fulfillPaidBooking } from "@/lib/payment-fulfillment";
 
+function parseMidtransTimestamp(raw: string | null): Date {
+  if (!raw) return new Date();
+  const trimmed = raw.trim();
+  const normalized = /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/.test(trimmed)
+    ? `${trimmed.replace(" ", "T")}+07:00`
+    : trimmed;
+  const parsed = new Date(normalized);
+  return isNaN(parsed.getTime()) ? new Date() : parsed;
+}
+
 export async function GET(
   request: Request,
   { params }: { params: Promise<{ id: string }> }
@@ -133,6 +143,33 @@ export async function GET(
       );
     }
 
+    const buildLatestBookingResponse = async (
+      message: string,
+      midtransStatus: string | null
+    ) => {
+      const latestBooking = await prisma.booking.findUnique({
+        where: { id: booking.id },
+      });
+      return NextResponse.json(
+        {
+          success: true,
+          synced: false,
+          message,
+          data: {
+            bookingId: booking.id,
+            status: latestBooking?.status || booking.status,
+            latestOrderId:
+              latestBooking?.latest_order_id ?? booking.latest_order_id,
+            midtransStatus,
+            paymentMethod:
+              latestBooking?.payment_method ?? booking.payment_method,
+            paidAt: latestBooking?.paid_at ?? booking.paid_at,
+          },
+        },
+        { status: 200 }
+      );
+    };
+
     // 4. Short-circuit jika status lokal bukan lagi PENDING
     if (booking.status !== "PENDING") {
       return NextResponse.json(
@@ -197,12 +234,20 @@ export async function GET(
       );
     }
 
+    const evaluatedStatus = evaluateMidtransStatus(
+      midtransRes.transactionStatus || "",
+      midtransRes.fraudStatus
+    );
+
     // 7. Validasi keamanan nominal gross_amount terhadap tagihan DB
     const expectedAmount = calculateExpectedBookingGrossAmount(booking);
-    if (
-      midtransRes.grossAmount !== null &&
-      !isGrossAmountMatch(midtransRes.grossAmount, expectedAmount)
-    ) {
+    const hasMismatch =
+      evaluatedStatus === "PAID"
+        ? !isGrossAmountMatch(midtransRes.grossAmount, expectedAmount)
+        : midtransRes.grossAmount !== null &&
+          !isGrossAmountMatch(midtransRes.grossAmount, expectedAmount);
+
+    if (hasMismatch) {
       console.warn(
         `[MIDTRANS SYNC SECURITY] Nominal tidak cocok untuk ${booking.id} (${booking.latest_order_id}): expected=${expectedAmount}, received=${String(midtransRes.grossAmount)}`
       );
@@ -216,15 +261,11 @@ export async function GET(
       );
     }
 
-    const evaluatedStatus = evaluateMidtransStatus(
-      midtransRes.transactionStatus || "",
-      midtransRes.fraudStatus
-    );
-
     // 8. Jika lunas di Midtrans (settlement / capture+accept) -> proses idempoten
     if (evaluatedStatus === "PAID") {
       const cleanTransactionId = midtransRes.transactionId;
-      const cleanTransactionStatus = midtransRes.transactionStatus || "settlement";
+      const cleanTransactionStatus =
+        midtransRes.transactionStatus || "settlement";
 
       if (cleanTransactionId) {
         const existingEvent = await prisma.webhookEvent.findUnique({
@@ -257,25 +298,9 @@ export async function GET(
               },
             });
             if (claimed.count === 0) {
-              const latestBooking = await prisma.booking.findUnique({
-                where: { id: booking.id },
-              });
-              return NextResponse.json(
-                {
-                  success: true,
-                  synced: false,
-                  message: "Status pesanan sedang atau sudah disinkronkan.",
-                  data: {
-                    bookingId: booking.id,
-                    status: latestBooking?.status || booking.status,
-                    latestOrderId: booking.latest_order_id,
-                    midtransStatus: cleanTransactionStatus,
-                    paymentMethod:
-                      latestBooking?.payment_method || booking.payment_method,
-                    paidAt: latestBooking?.paid_at || booking.paid_at,
-                  },
-                },
-                { status: 200 }
+              return buildLatestBookingResponse(
+                "Status pesanan sedang atau sudah disinkronkan.",
+                cleanTransactionStatus
               );
             }
             webhookEventId = existingEvent.id;
@@ -294,49 +319,16 @@ export async function GET(
               },
             });
             if (claimed.count === 0) {
-              const latestBooking = await prisma.booking.findUnique({
-                where: { id: booking.id },
-              });
-              return NextResponse.json(
-                {
-                  success: true,
-                  synced: false,
-                  message: "Status pesanan sedang atau sudah disinkronkan.",
-                  data: {
-                    bookingId: booking.id,
-                    status: latestBooking?.status || booking.status,
-                    latestOrderId: booking.latest_order_id,
-                    midtransStatus: cleanTransactionStatus,
-                    paymentMethod:
-                      latestBooking?.payment_method || booking.payment_method,
-                    paidAt: latestBooking?.paid_at || booking.paid_at,
-                  },
-                },
-                { status: 200 }
+              return buildLatestBookingResponse(
+                "Status pesanan sedang atau sudah disinkronkan.",
+                cleanTransactionStatus
               );
             }
             webhookEventId = existingEvent.id;
           } else {
-            // Sudah diproses atau sedang diproses oleh webhook
-            const latestBooking = await prisma.booking.findUnique({
-              where: { id: booking.id },
-            });
-            return NextResponse.json(
-              {
-                success: true,
-                synced: false,
-                message: "Status pesanan sudah diproses melalui notifikasi gateway.",
-                data: {
-                  bookingId: booking.id,
-                  status: latestBooking?.status || booking.status,
-                  latestOrderId: booking.latest_order_id,
-                  midtransStatus: cleanTransactionStatus,
-                  paymentMethod:
-                    latestBooking?.payment_method || booking.payment_method,
-                  paidAt: latestBooking?.paid_at || booking.paid_at,
-                },
-              },
-              { status: 200 }
+            return buildLatestBookingResponse(
+              "Status pesanan sudah diproses melalui notifikasi gateway.",
+              cleanTransactionStatus
             );
           }
         } else {
@@ -349,10 +341,7 @@ export async function GET(
                 transaction_status: cleanTransactionStatus,
                 fraud_status: midtransRes.fraudStatus || null,
                 payment_type: midtransRes.paymentType,
-                gross_amount:
-                  midtransRes.grossAmount !== null
-                    ? String(midtransRes.grossAmount)
-                    : null,
+                gross_amount: String(midtransRes.grossAmount),
                 status_code: midtransRes.statusCode,
                 signature_valid: true,
                 processing_status: "RECEIVED",
@@ -369,25 +358,9 @@ export async function GET(
                 : undefined;
 
             if (prismaCode === "P2002") {
-              const latestBooking = await prisma.booking.findUnique({
-                where: { id: booking.id },
-              });
-              return NextResponse.json(
-                {
-                  success: true,
-                  synced: false,
-                  message: "Status pesanan sudah disinkronkan secara bersamaan.",
-                  data: {
-                    bookingId: booking.id,
-                    status: latestBooking?.status || booking.status,
-                    latestOrderId: booking.latest_order_id,
-                    midtransStatus: cleanTransactionStatus,
-                    paymentMethod:
-                      latestBooking?.payment_method || booking.payment_method,
-                    paidAt: latestBooking?.paid_at || booking.paid_at,
-                  },
-                },
-                { status: 200 }
+              return buildLatestBookingResponse(
+                "Status pesanan sudah disinkronkan secara bersamaan.",
+                cleanTransactionStatus
               );
             }
             throw createErr;
@@ -395,18 +368,14 @@ export async function GET(
         }
       }
 
-      const parsedPaidAt =
-        midtransRes.settlementTime &&
-        !isNaN(new Date(midtransRes.settlementTime).getTime())
-          ? new Date(midtransRes.settlementTime)
-          : new Date();
+      const parsedPaidAt = parseMidtransTimestamp(midtransRes.settlementTime);
 
+      // Jangan teruskan `existingBooking` agar fulfillPaidBooking membaca status terbaru dari DB
       const fulfillmentResult = await fulfillPaidBooking({
         bookingId: booking.id,
         paymentMethod: midtransRes.paymentType || "MIDTRANS",
         paymentGatewayRef: cleanTransactionId,
         paidAt: parsedPaidAt,
-        existingBooking: booking,
       });
 
       if (!fulfillmentResult.success) {
@@ -449,6 +418,7 @@ export async function GET(
           where: {
             id: booking.id,
             status: "PENDING",
+            latest_order_id: booking.latest_order_id,
           },
           data: {
             status: "CANCELLED",
@@ -485,10 +455,17 @@ export async function GET(
         return updated.count;
       });
 
+      if (cancelCount === 0) {
+        return buildLatestBookingResponse(
+          "Status pesanan sudah diperbarui sebelumnya.",
+          midtransRes.transactionStatus
+        );
+      }
+
       return NextResponse.json(
         {
           success: true,
-          synced: cancelCount > 0,
+          synced: true,
           message: "Transaksi kedaluwarsa atau dibatalkan di Midtrans.",
           data: {
             bookingId: booking.id,
@@ -532,8 +509,7 @@ export async function GET(
       rawMessage.startsWith("Konfigurasi Midtrans") ||
       rawMessage.startsWith("MIDTRANS_SERVER_KEY") ||
       errorName === "TimeoutError" ||
-      errorName === "AbortError" ||
-      error instanceof TypeError;
+      errorName === "AbortError";
 
     if (isGatewayError) {
       return NextResponse.json(

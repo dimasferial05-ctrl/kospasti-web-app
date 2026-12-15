@@ -253,6 +253,12 @@ export default function CheckoutPage() {
         return "PENDING";
       } catch (err) {
         console.error("Gagal memeriksa status booking:", err);
+        if (!silent && isMountedRef.current) {
+          setPendingTitle("Gagal Memeriksa Status");
+          setPendingNotice(
+            "Koneksi ke server terganggu saat memeriksa status pembayaran. Silakan periksa jaringan Anda lalu klik 'Periksa Status Pembayaran' kembali."
+          );
+        }
         return "PENDING";
       }
     },

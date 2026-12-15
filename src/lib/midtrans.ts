@@ -236,15 +236,21 @@ export async function getMidtransTransactionStatus(
   const statusUrl = `${getMidtransCoreApiBaseUrl()}/${encodeURIComponent(cleanOrderId)}/status`;
   const authHeader = `Basic ${Buffer.from(`${serverKey}:`).toString("base64")}`;
 
-  const response = await fetch(statusUrl, {
-    method: "GET",
-    headers: {
-      Accept: "application/json",
-      Authorization: authHeader,
-    },
-    cache: "no-store",
-    signal: AbortSignal.timeout(10000),
-  });
+  let response: Response;
+  try {
+    response = await fetch(statusUrl, {
+      method: "GET",
+      headers: {
+        Accept: "application/json",
+        Authorization: authHeader,
+      },
+      cache: "no-store",
+      signal: AbortSignal.timeout(10000),
+    });
+  } catch (err: unknown) {
+    const errMsg = err instanceof Error ? err.message : "Network error";
+    throw new Error(`Midtrans Status API Error (network): ${errMsg}`);
+  }
 
   const responseBody = (await response.json().catch(() => ({}))) as Record<
     string,
