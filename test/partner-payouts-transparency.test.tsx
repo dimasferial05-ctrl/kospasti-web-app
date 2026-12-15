@@ -20,8 +20,8 @@ vi.mock("@/lib/notifications", () => ({
   notifyEscrowReleased: vi.fn().mockResolvedValue({ success: true }),
 }));
 
-vi.mock("@/lib/prisma", () => ({
-  prisma: {
+vi.mock("@/lib/prisma", () => {
+  const mockPrismaObj = {
     payout: {
       findMany: vi.fn(),
       create: vi.fn(),
@@ -29,14 +29,22 @@ vi.mock("@/lib/prisma", () => ({
     booking: {
       findMany: vi.fn(),
       update: vi.fn(),
+      updateMany: vi.fn().mockResolvedValue({ count: 1 }),
     },
-    $transaction: vi.fn((promises) => Promise.all(promises)),
-  },
-}));
+    $transaction: vi.fn((arg: unknown) => {
+      if (typeof arg === "function") {
+        return (arg as (tx: typeof mockPrismaObj) => unknown)(mockPrismaObj);
+      }
+      return Promise.all(arg as Promise<unknown>[]);
+    }),
+  };
+  return { prisma: mockPrismaObj };
+});
 
 describe("Partner Payout Transparency & Invoices - Issue #398", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    vi.mocked(prisma.booking.updateMany).mockResolvedValue({ count: 1 } as never);
   });
 
   describe("API Endpoint: GET /api/partner/payouts", () => {
@@ -184,6 +192,8 @@ describe("Partner Payout Transparency & Invoices - Issue #398", () => {
       const mockReadyBookings = [
         {
           id: "book-escrow-1",
+          status: "COMPLETED",
+          checkin_confirmed_at: new Date(Date.now() - 13 * 60 * 60 * 1000),
           amount: 1000000,
           student_name: "Budi Santoso",
           property: {
@@ -224,6 +234,8 @@ describe("Partner Payout Transparency & Invoices - Issue #398", () => {
       const mockRenewalBookings = [
         {
           id: "book-escrow-renewal-1",
+          status: "COMPLETED",
+          checkin_confirmed_at: new Date(Date.now() - 13 * 60 * 60 * 1000),
           amount: 850000,
           is_renewal: true,
           student_name: "Siti Rahma",

@@ -255,7 +255,15 @@ describe("Booking Lifecycle Automation Cron (Issue #374)", () => {
         return [] as any;
       });
 
-      vi.spyOn(prisma, "$transaction").mockResolvedValue([{}, {}] as any);
+      vi.spyOn(prisma, "$transaction").mockImplementation(async (arg: any) => {
+        if (typeof arg === "function") {
+          return arg({
+            booking: { updateMany: vi.fn().mockResolvedValue({ count: 1 }) },
+            payout: { create: vi.fn().mockResolvedValue({ id: "payout-1" }) },
+          });
+        }
+        return [{}, {}];
+      });
 
       const req = createRequest("POST", `Bearer ${mockCronSecret}`);
       const res = await POST(req);

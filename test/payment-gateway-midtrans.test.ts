@@ -241,7 +241,7 @@ describe("Integrasi Payment Gateway Midtrans, Monetisasi & Webhook (Issue #394)"
       expect(updateSpy).not.toHaveBeenCalled();
     });
 
-    it("memproses settlement: mengubah status booking jadi PAID, mengurangi kamar, dan mencatat komisi payout", async () => {
+    it("memproses settlement: mengubah status booking jadi PAID tanpa langsung membuat Payout (ditahan di Escrow 12 jam)", async () => {
       const orderId = "BKG-SETTLED-001";
       const statusCode = "200";
       const grossAmount = "1505000";
@@ -285,6 +285,8 @@ describe("Integrasi Payment Gateway Midtrans, Monetisasi & Webhook (Issue #394)"
 
       vi.spyOn(prisma.booking, "findUnique").mockResolvedValueOnce(mockBooking as unknown as never);
 
+      const payoutUpsertSpy = vi.fn().mockResolvedValue({});
+
       // Mock database transaction
       vi.spyOn(prisma, "$transaction").mockImplementation(async (callback) => {
         const txMock = {
@@ -302,7 +304,7 @@ describe("Integrasi Payment Gateway Midtrans, Monetisasi & Webhook (Issue #394)"
             update: vi.fn().mockResolvedValue({}),
           },
           payout: {
-            upsert: vi.fn().mockResolvedValue({}),
+            upsert: payoutUpsertSpy,
           },
         };
         return await (callback as any)(txMock);
@@ -333,6 +335,7 @@ describe("Integrasi Payment Gateway Midtrans, Monetisasi & Webhook (Issue #394)"
       expect(res.status).toBe(200);
       expect(data.status).toBe("OK");
       expect(data.message).toBe("Payment processed successfully");
+      expect(payoutUpsertSpy).not.toHaveBeenCalled();
     });
 
     it("memproses cancel/expire: mengubah status booking jadi CANCELLED dan mengembalikan kuota kamar", async () => {

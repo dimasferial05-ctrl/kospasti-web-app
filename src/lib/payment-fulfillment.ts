@@ -38,8 +38,9 @@ export interface FulfillPaidBookingResult {
  * Memproses pemenuhan pesanan sewa yang telah lunas (PAID):
  * - Memastikan sifat idempoten (tidak memproses ulang jika sudah PAID)
  * - Mengupdate status booking, payment_method, dan paid_at
- * - Mengurangi stok kamar kosong (Property & RoomType) secara aman
- * - Mencatat komisi platform (5% booking awal / 0% perpanjangan) pada entitas Payout
+ * - Mengurangi stok kamar kosong (Property & RoomType) secara aman (safety fallback jika bukan PENDING)
+ * - Menyimpan snapshot komisi platform (5% booking awal / 0% perpanjangan) pada entitas Booking;
+ *   dana ditahan di Escrow dan record Payout baru dibuat oleh processReadyPayouts() 12 jam pasca check-in.
  * - Mengirimkan notifikasi In-App, WhatsApp, Magic Link pemilik, dan Email tanda terima
  */
 export async function fulfillPaidBooking({
@@ -108,7 +109,6 @@ export async function fulfillPaidBooking({
     ? booking.commission_rate
     : INITIAL_COMMISSION_RATE;
   const commission = calculatePlatformCommission(rentPrice, effectiveRate);
-  const payoutType = isRenewal ? "MONTHLY_RENEWAL" : "INITIAL_BOOKING";
   const owner = booking.property?.owner;
 
   // 3. Jalankan pembaruan data secara atomik di dalam Database Transaction
@@ -154,30 +154,6 @@ export async function fulfillPaidBooking({
             },
           });
         }
-      }
-
-      // d. Catat atau perbarui entitas Payout dengan perhitungan komisi platform (Take Rate)
-      if (owner?.id) {
-        await tx.payout.upsert({
-          where: { booking_id: cleanId },
-          update: {
-            payout_type: payoutType,
-            amount: commission.netAmount,
-            gross_amount: commission.grossAmount,
-            platform_fee: commission.platformFee,
-            net_amount: commission.netAmount,
-          },
-          create: {
-            booking_id: cleanId,
-            owner_id: owner.id,
-            payout_type: payoutType,
-            amount: commission.netAmount,
-            gross_amount: commission.grossAmount,
-            platform_fee: commission.platformFee,
-            net_amount: commission.netAmount,
-            status: "PAYOUT_PENDING",
-          },
-        });
       }
 
       return updated;

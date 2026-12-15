@@ -141,7 +141,7 @@ async function executeBookingLifecycleRoutine(request: Request) {
     }
 
     // Pelepasan dana escrow untuk booking yang sudah check-in >= 12 jam yang lalu
-    const escrowReleased = await processReadyPayouts();
+    const escrowReleased = await processReadyPayouts(now);
 
     // =========================================================================
     // SUB-ROUTINE 3: Pemicu Ulasan Otomatis (Review Prompt Hari ke-2)

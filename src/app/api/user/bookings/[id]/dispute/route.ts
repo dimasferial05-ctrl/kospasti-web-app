@@ -78,14 +78,37 @@ export async function POST(
 
     const body = await request.json().catch(() => ({}));
     const reason = typeof body.reason === "string" ? body.reason.trim() : "";
+    const disputeReason =
+      reason ||
+      "Penyewa mengajukan masalah/dispute check-in dalam batas grace period 12 jam.";
 
-    const updatedBooking = await prisma.booking.update({
-      where: { id },
+    const updated = await prisma.booking.updateMany({
+      where: {
+        id,
+        status: "COMPLETED",
+      },
       data: {
         status: "DISPUTED",
-        cancellation_reason: reason || "Penyewa mengajukan masalah/dispute check-in dalam batas grace period 12 jam.",
+        cancellation_reason: disputeReason,
       },
     });
+
+    if (updated.count === 0) {
+      return NextResponse.json(
+        {
+          success: false,
+          error:
+            "Status pesanan telah berubah dan tidak lagi dapat diajukan sanggahan/dispute.",
+        },
+        { status: 409 }
+      );
+    }
+
+    const updatedBooking = {
+      ...booking,
+      status: "DISPUTED",
+      cancellation_reason: disputeReason,
+    };
 
     console.log(
       `[ADMIN DISPUTE ALERT] Dispute diajukan untuk booking ${booking.id} (${booking.property.name}) oleh penyewa ${payload.name} (${payload.email}). Alasan: ${reason}`
