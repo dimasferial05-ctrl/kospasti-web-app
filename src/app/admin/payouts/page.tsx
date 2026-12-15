@@ -21,12 +21,15 @@ import {
   MessageCircle,
   X,
   Zap,
+  Layers,
 } from "lucide-react";
 
 interface PayoutRecord {
   id: string;
   booking_id: string | null;
   invoice_id?: string | null;
+  batch_id?: string | null;
+  payout_type?: string;
   amount: number;
   status: string;
   payout_method_snapshot: string | null;
@@ -55,6 +58,23 @@ interface PayoutRecord {
       email: string;
     } | null;
   } | null;
+  invoice?: {
+    id: string;
+    invoice_number: string;
+    month_period: number;
+    booking?: {
+      student_name: string;
+      property?: {
+        id: string;
+        name: string;
+      } | null;
+    } | null;
+  } | null;
+  batch?: {
+    id: string;
+    batch_code: string;
+    status: string;
+  } | null;
   owner: {
     id: string;
     name: string;
@@ -69,6 +89,57 @@ interface PayoutRecord {
       verified_at: string | null;
     } | null;
   };
+}
+
+interface PayoutBatchItemRecord {
+  id: string;
+  net_amount: number;
+  amount: number;
+  status: string;
+  invoice?: {
+    id: string;
+    invoice_number: string;
+    month_period: number;
+    booking?: {
+      student_name: string;
+      property?: { id: string; name: string } | null;
+    } | null;
+  } | null;
+  booking?: {
+    id: string;
+    student_name: string;
+    property?: { id: string; name: string } | null;
+  } | null;
+}
+
+interface PayoutBatchRecord {
+  id: string;
+  batch_code: string;
+  owner_id: string | null;
+  total_amount: number;
+  total_items: number;
+  status: string;
+  disbursement_reference_no?: string | null;
+  disbursement_status?: string | null;
+  disbursement_error?: string | null;
+  processed_at: string | null;
+  notes: string | null;
+  created_at: string;
+  owner: {
+    id: string;
+    name: string;
+    whatsapp_number: string;
+    email: string | null;
+    payout_method?: {
+      id: string;
+      bank_name: string;
+      account_number: string;
+      account_holder: string;
+      is_verified: boolean;
+      verified_at: string | null;
+    } | null;
+  } | null;
+  payouts: PayoutBatchItemRecord[];
 }
 
 interface PayoutMethodRecord {
@@ -88,8 +159,9 @@ interface PayoutMethodRecord {
 }
 
 export default function AdminPayoutsPage() {
-  const [activeTab, setActiveTab] = useState<"PENDING" | "PAID" | "ALL" | "ACCOUNTS">("PENDING");
+  const [activeTab, setActiveTab] = useState<"PENDING" | "BATCHES" | "PAID" | "ALL" | "ACCOUNTS">("PENDING");
   const [payouts, setPayouts] = useState<PayoutRecord[]>([]);
+  const [batches, setBatches] = useState<PayoutBatchRecord[]>([]);
   const [payoutMethods, setPayoutMethods] = useState<PayoutMethodRecord[]>([]);
   const [isLoading, setIsLoading] = useState(true);
   const [isRefreshing, setIsRefreshing] = useState(false);
@@ -101,6 +173,11 @@ export default function AdminPayoutsPage() {
   const [payoutNotes, setPayoutNotes] = useState("");
   const [isProcessing, setIsProcessing] = useState(false);
 
+  // Modal State for Processing Batch Payout
+  const [selectedBatch, setSelectedBatch] = useState<PayoutBatchRecord | null>(null);
+  const [batchNotes, setBatchNotes] = useState("");
+  const [isProcessingBatch, setIsProcessingBatch] = useState(false);
+
   // Verifying Account State
   const [verifyingId, setVerifyingId] = useState<string | null>(null);
 
@@ -111,9 +188,10 @@ export default function AdminPayoutsPage() {
 
   const fetchData = async () => {
     try {
-      const [resPayouts, resMethods] = await Promise.all([
+      const [resPayouts, resMethods, resBatches] = await Promise.all([
         fetch("/api/admin/payouts"),
         fetch("/api/admin/payout-methods"),
+        fetch("/api/admin/payouts/batch"),
       ]);
 
       const dataPayouts = await resPayouts.json();
@@ -124,6 +202,11 @@ export default function AdminPayoutsPage() {
       const dataMethods = await resMethods.json();
       if (dataMethods.success && Array.isArray(dataMethods.data)) {
         setPayoutMethods(dataMethods.data);
+      }
+
+      const dataBatches = await resBatches.json().catch(() => null);
+      if (dataBatches?.success && Array.isArray(dataBatches.data)) {
+        setBatches(dataBatches.data);
       }
     } catch (err) {
       console.error("Gagal memuat data payout admin:", err);
@@ -196,6 +279,43 @@ export default function AdminPayoutsPage() {
     }
   };
 
+  const handleProcessBatch = async () => {
+    if (!selectedBatch) return;
+
+    if (!selectedBatch.owner?.payout_method || !selectedBatch.owner.payout_method.is_verified) {
+      showToast("error", "Rekening mitra belum diverifikasi. Harap verifikasi rekening terlebih dahulu.");
+      return;
+    }
+
+    setIsProcessingBatch(true);
+    try {
+      const res = await fetch("/api/admin/payouts/batch", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          batchId: selectedBatch.id,
+          notes: batchNotes,
+        }),
+      });
+
+      const data = await res.json();
+      if (!res.ok || !data.success) {
+        throw new Error(data.error || "Gagal memproses batch payout.");
+      }
+
+      showToast("success", data.message || "Batch payout berhasil dicairkan!");
+      setSelectedBatch(null);
+      setBatchNotes("");
+      fetchData();
+    } catch (err: unknown) {
+      const msg =
+        err instanceof Error ? err.message : "Terjadi kesalahan saat memproses batch payout.";
+      showToast("error", msg);
+    } finally {
+      setIsProcessingBatch(false);
+    }
+  };
+
   const formatRupiah = (val: number) => {
     return new Intl.NumberFormat("id-ID", {
       style: "currency",
@@ -217,7 +337,20 @@ export default function AdminPayoutsPage() {
 
   const pendingPayouts = payouts.filter((p) => p.status === "PAYOUT_PENDING");
   const paidPayouts = payouts.filter((p) => p.status === "PAYOUT_PAID");
+  const pendingBatches = batches.filter((b) => b.status === "BATCH_PENDING");
   const unverifiedAccounts = payoutMethods.filter((m) => !m.is_verified);
+
+  const filteredBatches = batches.filter((b) => {
+    if (searchQuery.trim()) {
+      const q = searchQuery.toLowerCase();
+      const matchCode = b.batch_code.toLowerCase().includes(q);
+      const matchOwner =
+        (b.owner?.name || "").toLowerCase().includes(q) ||
+        (b.owner?.whatsapp_number || "").includes(q);
+      return matchCode || matchOwner;
+    }
+    return true;
+  });
 
   const filteredPayouts = payouts.filter((p) => {
     if (activeTab === "PENDING" && p.status !== "PAYOUT_PENDING") return false;
@@ -367,6 +500,19 @@ export default function AdminPayoutsPage() {
 
           <button
             type="button"
+            onClick={() => setActiveTab("BATCHES")}
+            className={`px-3.5 py-1.5 rounded-xl text-xs font-bold transition-all flex items-center gap-1.5 whitespace-nowrap ${
+              activeTab === "BATCHES"
+                ? "bg-emerald-600 text-white shadow-xs"
+                : "bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700"
+            }`}
+          >
+            <Layers className="w-3.5 h-3.5" />
+            <span>Pencairan Kolektif ({pendingBatches.length})</span>
+          </button>
+
+          <button
+            type="button"
             onClick={() => setActiveTab("PAID")}
             className={`px-3.5 py-1.5 rounded-xl text-xs font-bold transition-all flex items-center gap-1.5 whitespace-nowrap ${
               activeTab === "PAID"
@@ -423,6 +569,177 @@ export default function AdminPayoutsPage() {
           <div className="p-16 flex flex-col items-center justify-center text-slate-500">
             <Loader2 className="w-8 h-8 animate-spin text-emerald-500 mb-2" />
             <p className="text-sm">Memuat data...</p>
+          </div>
+        ) : activeTab === "BATCHES" ? (
+          // TAB PANEL PENCAIRAN KOLEKTIF (PAYOUT BATCH)
+          <div className="divide-y divide-slate-100 dark:divide-slate-800">
+            <div className="p-5 bg-slate-50/70 dark:bg-slate-800/40 grid grid-cols-1 sm:grid-cols-3 gap-3">
+              <div className="p-3.5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800">
+                <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                  Batch Menunggu Pencairan
+                </span>
+                <p className="text-lg font-extrabold text-amber-600 dark:text-amber-400 mt-0.5">
+                  {pendingBatches.length} Batch
+                </p>
+              </div>
+              <div className="p-3.5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800">
+                <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                  Total Tagihan Tergabung
+                </span>
+                <p className="text-lg font-extrabold text-slate-900 dark:text-white mt-0.5">
+                  {pendingBatches.reduce((sum, b) => sum + b.total_items, 0)} Tagihan Bulanan
+                </p>
+              </div>
+              <div className="p-3.5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800">
+                <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                  Akumulasi Nominal Pending
+                </span>
+                <p className="text-lg font-extrabold text-emerald-600 dark:text-emerald-400 mt-0.5">
+                  {formatRupiah(pendingBatches.reduce((sum, b) => sum + b.total_amount, 0))}
+                </p>
+              </div>
+            </div>
+
+            {filteredBatches.length === 0 ? (
+              <div className="py-16 px-4 text-center space-y-3">
+                <div className="w-14 h-14 rounded-2xl bg-slate-100 dark:bg-slate-800 flex items-center justify-center mx-auto text-slate-400">
+                  <Layers className="w-7 h-7" />
+                </div>
+                <p className="text-sm font-bold text-slate-800 dark:text-slate-200">
+                  Belum ada batch pencairan kolektif
+                </p>
+                <p className="text-xs text-slate-500 dark:text-slate-400 max-w-md mx-auto">
+                  Batch akan terbentuk otomatis ketika tagihan sewa bulanan (Invoice) dilunasi oleh penyewa.
+                </p>
+              </div>
+            ) : (
+              <div className="overflow-x-auto">
+                <table className="w-full text-left text-sm">
+                  <thead className="bg-slate-50 dark:bg-slate-800/60 border-b border-slate-200 dark:border-slate-800 text-xs text-slate-500 dark:text-slate-400 uppercase tracking-wider font-semibold">
+                    <tr>
+                      <th className="py-3.5 px-6">Kode Batch</th>
+                      <th className="py-3.5 px-6">Mitra Pemilik</th>
+                      <th className="py-3.5 px-6">Item Tagihan</th>
+                      <th className="py-3.5 px-6">Total Akumulasi</th>
+                      <th className="py-3.5 px-6">Rekening Tujuan</th>
+                      <th className="py-3.5 px-6">Status</th>
+                      <th className="py-3.5 px-6 text-right">Aksi</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100 dark:divide-slate-800 font-medium">
+                    {filteredBatches.map((b) => {
+                      const method = b.owner?.payout_method;
+                      const isMethodVerified = Boolean(method?.is_verified);
+                      return (
+                        <tr key={b.id} className="hover:bg-slate-50/60 dark:hover:bg-slate-800/40 transition-colors">
+                          <td className="py-4 px-6 space-y-0.5">
+                            <div className="font-mono text-xs font-bold text-slate-900 dark:text-white">
+                              {b.batch_code}
+                            </div>
+                            <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                              {formatDate(b.created_at)}
+                            </div>
+                          </td>
+                          <td className="py-4 px-6 space-y-0.5">
+                            <div className="font-bold text-slate-900 dark:text-white">
+                              {b.owner?.name || "-"}
+                            </div>
+                            {b.owner?.whatsapp_number && (
+                              <span className="text-xs text-slate-500 dark:text-slate-400 font-mono">
+                                {b.owner.whatsapp_number}
+                              </span>
+                            )}
+                          </td>
+                          <td className="py-4 px-6 text-xs space-y-1">
+                            <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-bold bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300">
+                              {b.total_items} Item Tagihan
+                            </span>
+                            {b.payouts.length > 0 && (
+                              <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate max-w-[220px]">
+                                {b.payouts
+                                  .map((item) => item.invoice?.invoice_number || item.id.slice(0, 8))
+                                  .join(", ")}
+                              </p>
+                            )}
+                          </td>
+                          <td className="py-4 px-6 font-extrabold text-emerald-700 dark:text-emerald-400">
+                            {formatRupiah(b.total_amount)}
+                          </td>
+                          <td className="py-4 px-6 text-xs space-y-0.5">
+                            {method ? (
+                              <div>
+                                <p className="font-bold text-slate-900 dark:text-white">
+                                  {method.bank_name} - <span className="font-mono">{method.account_number}</span>
+                                </p>
+                                <p className="text-slate-500 dark:text-slate-400">a.n. {method.account_holder}</p>
+                                {isMethodVerified ? (
+                                  <span className="inline-flex items-center gap-1 text-[10px] text-emerald-600 dark:text-emerald-400 font-semibold">
+                                    <CheckCircle2 className="w-3 h-3" /> Terverifikasi
+                                  </span>
+                                ) : (
+                                  <span className="inline-flex items-center gap-1 text-[10px] text-amber-600 dark:text-amber-400 font-semibold">
+                                    <AlertCircle className="w-3 h-3" /> Belum Diverifikasi
+                                  </span>
+                                )}
+                              </div>
+                            ) : (
+                              <span className="text-rose-500 italic">Belum ada rekening</span>
+                            )}
+                          </td>
+                          <td className="py-4 px-6">
+                            {b.status === "COMPLETED" ? (
+                              <div className="space-y-1">
+                                <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-semibold bg-emerald-100 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800/50">
+                                  <CheckCircle2 className="w-3 h-3" />
+                                  Selesai Cair
+                                </span>
+                                {b.disbursement_reference_no && (
+                                  <span className="block text-[10px] font-mono text-emerald-600 dark:text-emerald-400 font-semibold">
+                                    Ref: {b.disbursement_reference_no}
+                                  </span>
+                                )}
+                              </div>
+                            ) : b.status === "PROCESSING" ? (
+                              <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-semibold bg-indigo-100 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-800/50">
+                                <Loader2 className="w-3 h-3 animate-spin" />
+                                Sedang Diproses
+                              </span>
+                            ) : (
+                              <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-semibold bg-amber-100 dark:bg-amber-950/60 text-amber-700 dark:text-amber-300 border border-amber-200 dark:border-amber-800/50">
+                                <Clock className="w-3 h-3" />
+                                Menunggu Pencairan
+                              </span>
+                            )}
+                          </td>
+                          <td className="py-4 px-6 text-right">
+                            {b.status === "BATCH_PENDING" ? (
+                              <button
+                                type="button"
+                                disabled={b.total_items <= 0 || b.total_amount <= 0}
+                                onClick={() => {
+                                  setSelectedBatch(b);
+                                  setBatchNotes("");
+                                }}
+                                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold bg-emerald-600 hover:bg-emerald-700 text-white shadow-xs disabled:opacity-50 disabled:cursor-not-allowed transition-colors cursor-pointer"
+                              >
+                                <Layers className="w-3.5 h-3.5" />
+                                {b.total_items <= 0 || b.total_amount <= 0
+                                  ? "Batch Kosong"
+                                  : "Cairkan Batch"}
+                              </button>
+                            ) : (
+                              <span className="text-xs text-slate-500 dark:text-slate-400 font-medium">
+                                {b.processed_at ? formatDate(b.processed_at) : "Diproses"}
+                              </span>
+                            )}
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            )}
           </div>
         ) : activeTab === "ACCOUNTS" ? (
           // TAB PANEL VERIFIKASI REKENING MITRA
@@ -590,12 +907,22 @@ export default function AdminPayoutsPage() {
                         <td className="py-4 px-6 space-y-0.5 text-xs">
                           <div className="font-bold text-slate-900 dark:text-white flex items-center gap-1.5">
                             <Building className="w-3.5 h-3.5 text-slate-400" />
-                            {p.booking?.property?.name || "Tagihan Bulanan"}
+                            {p.booking?.property?.name ||
+                              p.invoice?.booking?.property?.name ||
+                              "Tagihan Bulanan"}
                           </div>
                           <div className="text-slate-500 dark:text-slate-400 flex items-center gap-1.5">
                             <User className="w-3.5 h-3.5 text-slate-400" />
-                            Penyewa: {p.booking?.student_name || "-"}
+                            Penyewa:{" "}
+                            {p.booking?.student_name ||
+                              p.invoice?.booking?.student_name ||
+                              "-"}
                           </div>
+                          {p.batch?.batch_code && (
+                            <span className="inline-block text-[10px] font-mono px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300">
+                              Batch: {p.batch.batch_code}
+                            </span>
+                          )}
                         </td>
 
                         <td className="py-4 px-6 font-bold text-slate-900 dark:text-white">
@@ -628,17 +955,28 @@ export default function AdminPayoutsPage() {
 
                         <td className="py-4 px-6 text-right">
                           {p.status === "PAYOUT_PENDING" ? (
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setSelectedPayout(p);
-                                setPayoutNotes("");
-                              }}
-                              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold bg-emerald-600 hover:bg-emerald-700 text-white shadow-xs transition-colors cursor-pointer"
-                            >
-                              <Wallet className="w-3.5 h-3.5" />
-                              Proses Payout
-                            </button>
+                            p.batch_id ? (
+                              <button
+                                type="button"
+                                onClick={() => setActiveTab("BATCHES")}
+                                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 transition-colors cursor-pointer"
+                              >
+                                <Layers className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
+                                Kelola di Batch
+                              </button>
+                            ) : (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setSelectedPayout(p);
+                                  setPayoutNotes("");
+                                }}
+                                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold bg-emerald-600 hover:bg-emerald-700 text-white shadow-xs transition-colors cursor-pointer"
+                              >
+                                <Wallet className="w-3.5 h-3.5" />
+                                Proses Payout
+                              </button>
+                            )
                           ) : (
                             <div className="space-y-0.5">
                               <span className="text-xs text-slate-500 dark:text-slate-400 block font-medium">
@@ -797,6 +1135,155 @@ export default function AdminPayoutsPage() {
           </div>
         </div>
       )}
+
+      {/* MODAL KONFIRMASI PENCAIRAN BATCH KOLEKTIF */}
+      {selectedBatch && (() => {
+        const pendingBatchItems = selectedBatch.payouts.filter(
+          (item) => item.status === "PAYOUT_PENDING"
+        );
+        return (
+        <div className="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-xs flex items-center justify-center p-4 animate-in fade-in duration-200">
+          <div className="bg-white dark:bg-slate-900 rounded-3xl border border-slate-200 dark:border-slate-800 shadow-2xl max-w-lg w-full p-6 space-y-5">
+            <div className="flex items-start justify-between gap-3 border-b border-slate-100 dark:border-slate-800 pb-4">
+              <div className="flex items-center gap-3">
+                <div className="w-10 h-10 rounded-2xl bg-emerald-100 dark:bg-emerald-950/50 flex items-center justify-center text-emerald-600 dark:text-emerald-400 shrink-0">
+                  <Layers className="w-5 h-5" />
+                </div>
+                <div>
+                  <h3 className="font-extrabold text-slate-900 dark:text-white text-base">
+                    Pencairan Kolektif (Batched Payout)
+                  </h3>
+                  <p className="text-xs font-mono text-slate-500 dark:text-slate-400">
+                    {selectedBatch.batch_code}
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setSelectedBatch(null)}
+                className="p-1.5 rounded-full text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="bg-slate-50 dark:bg-slate-800/60 p-4 rounded-2xl border border-slate-200/70 dark:border-slate-800 text-xs space-y-2.5">
+              <div className="flex justify-between">
+                <span className="text-slate-500">Mitra Penerima:</span>
+                <span className="font-bold text-slate-900 dark:text-white">
+                  {selectedBatch.owner?.name || "-"}
+                </span>
+              </div>
+              <div className="flex justify-between">
+                <span className="text-slate-500">Jumlah Tagihan:</span>
+                <span className="font-bold text-slate-900 dark:text-white">
+                  {pendingBatchItems.length} Item Tagihan
+                </span>
+              </div>
+              {pendingBatchItems.length > 0 && (
+                <div className="pt-1 border-t border-slate-200 dark:border-slate-700 space-y-1 max-h-32 overflow-y-auto">
+                  {pendingBatchItems.map((item) => (
+                    <div key={item.id} className="flex justify-between text-[11px]">
+                      <span className="text-slate-600 dark:text-slate-300 truncate pr-2">
+                        {item.invoice?.invoice_number || item.id.slice(0, 8)}
+                      </span>
+                      <span className="font-semibold text-slate-800 dark:text-slate-200 shrink-0">
+                        {formatRupiah(item.net_amount || item.amount)}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              )}
+              <div className="flex justify-between pt-2 border-t border-slate-200 dark:border-slate-700">
+                <span className="text-slate-500">Total Akumulasi Transfer:</span>
+                <span className="font-extrabold text-sm text-emerald-600 dark:text-emerald-400">
+                  {formatRupiah(selectedBatch.total_amount)}
+                </span>
+              </div>
+            </div>
+
+            <div className="p-4 rounded-2xl bg-emerald-50/50 dark:bg-emerald-950/20 border border-emerald-200 dark:border-emerald-800/50 text-xs space-y-1">
+              <span className="text-[10px] font-bold uppercase tracking-wider text-emerald-700 dark:text-emerald-400">
+                Rekening Tujuan Transfer:
+              </span>
+              {selectedBatch.owner?.payout_method ? (
+                <>
+                  <p className="font-bold text-slate-900 dark:text-white text-sm">
+                    {selectedBatch.owner.payout_method.bank_name} -{" "}
+                    {selectedBatch.owner.payout_method.account_number}
+                  </p>
+                  <p className="text-slate-600 dark:text-slate-300">
+                    a.n.{" "}
+                    <strong className="text-slate-900 dark:text-white">
+                      {selectedBatch.owner.payout_method.account_holder}
+                    </strong>
+                  </p>
+                  {!selectedBatch.owner.payout_method.is_verified && (
+                    <p className="text-rose-600 font-bold pt-1 flex items-start gap-1.5">
+                      <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+                      <span>
+                        Rekening ini belum diverifikasi. Verifikasi terlebih dahulu sebelum mencairkan batch.
+                      </span>
+                    </p>
+                  )}
+                </>
+              ) : (
+                <p className="text-rose-600 font-bold">
+                  Mitra belum mendaftarkan rekening pembayaran.
+                </p>
+              )}
+            </div>
+
+            <div>
+              <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
+                Catatan Internal Admin (Opsional)
+              </label>
+              <input
+                type="text"
+                value={batchNotes}
+                onChange={(e) => setBatchNotes(e.target.value)}
+                placeholder="Contoh: Pencairan kolektif tagihan Desember"
+                className="w-full px-3.5 py-2 text-xs rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-emerald-500"
+              />
+            </div>
+
+            <div className="flex items-center justify-end gap-3 pt-2">
+              <button
+                type="button"
+                disabled={isProcessingBatch}
+                onClick={() => setSelectedBatch(null)}
+                className="px-4 py-2.5 rounded-xl text-xs font-bold border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-300 transition-colors"
+              >
+                Batal
+              </button>
+              <button
+                type="button"
+                disabled={
+                  isProcessingBatch ||
+                  !selectedBatch.owner?.payout_method?.is_verified ||
+                  pendingBatchItems.length === 0 ||
+                  selectedBatch.total_amount <= 0
+                }
+                onClick={handleProcessBatch}
+                className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl text-xs font-bold bg-emerald-600 hover:bg-emerald-700 text-white shadow-md shadow-emerald-600/20 disabled:opacity-50 transition-colors cursor-pointer"
+              >
+                {isProcessingBatch ? (
+                  <>
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    Mentransfer Batch...
+                  </>
+                ) : (
+                  <>
+                    <Zap className="w-3.5 h-3.5" />
+                    Setujui &amp; Cairkan Batch
+                  </>
+                )}
+              </button>
+            </div>
+          </div>
+        </div>
+        );
+      })()}
     </div>
   );
 }

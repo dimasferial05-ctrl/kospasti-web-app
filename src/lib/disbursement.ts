@@ -6,6 +6,7 @@ export interface CreateDisbursementParams {
   accountHolder: string;
   notes?: string | null;
   ownerEmail?: string | null;
+  idempotencyKey?: string;
 }
 
 export interface CreateDisbursementResult {
@@ -88,7 +89,16 @@ export function getIrisBaseUrl(): string {
 export async function createDisbursement(
   params: CreateDisbursementParams
 ): Promise<CreateDisbursementResult> {
-  const { payoutId, amount, bankName, accountNumber, accountHolder, notes, ownerEmail } = params;
+  const {
+    payoutId,
+    amount,
+    bankName,
+    accountNumber,
+    accountHolder,
+    notes,
+    ownerEmail,
+    idempotencyKey,
+  } = params;
 
   // Guard Keamanan Finansial Produksi: Pastikan API Key ada & simulasi dilarang di produksi (Fail-Closed)
   if (process.env.NODE_ENV === "production") {
@@ -177,7 +187,7 @@ export async function createDisbursement(
         Accept: "application/json",
         Authorization: authHeader,
         // Header Idempotency untuk mencegah transfer ganda jika terjadi kegagalan jaringan
-        "X-Idempotency-Key": `payout-${payoutId}`,
+        "X-Idempotency-Key": idempotencyKey?.trim() || `payout-${payoutId}`,
       },
       body: JSON.stringify(payload),
     });
