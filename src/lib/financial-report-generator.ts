@@ -135,8 +135,13 @@ export function mapBookingToReportItem(b: any): FinancialReportItem {
       ? b.amount
       : b.room_type?.price_per_month ?? b.property?.price_per_month ?? 0;
 
-  // Platform fee / komisi (menggunakan catatan payout jika tersedia)
-  const adminFee = b.payout?.platform_fee ?? 0;
+  // Platform fee / komisi (menggunakan catatan payout atau snapshot commission_amount pada booking)
+  const adminFee =
+    typeof b.payout?.platform_fee === "number"
+      ? b.payout.platform_fee
+      : typeof b.commission_amount === "number"
+      ? b.commission_amount
+      : 0;
   const netAmount = b.payout?.net_amount ?? Math.max(0, grossAmount - adminFee);
 
   // Status Payout

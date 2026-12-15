@@ -23,6 +23,7 @@ import {
   Receipt,
 } from "lucide-react";
 import { TrustAura } from "@/components/ui/backgrounds";
+import { isBookingPaidStatus } from "@/lib/booking-statuses";
 
 interface BookingReceiptDetail {
   id: string;
@@ -244,7 +245,11 @@ export default function BookingReceiptPage() {
     );
   }
 
-  const isPaid = booking.status === "PAID" || booking.status === "COMPLETED";
+  const isPaid = isBookingPaidStatus(booking.status);
+  const normalizedStatus = (booking.status || "PENDING").toUpperCase();
+  const isTerminalCancelled = ["CANCELLED", "REJECTED", "REFUNDED"].includes(
+    normalizedStatus
+  );
 
   const receiptNo = `KP-INV-${new Date(booking.createdAt).getFullYear()}${String(
     new Date(booking.createdAt).getMonth() + 1
@@ -312,19 +317,25 @@ export default function BookingReceiptPage() {
           <div className="flex items-start gap-2.5">
             <AlertCircle className="w-5 h-5 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
             <div>
-              <p className="font-bold text-sm">Pesanan Belum Lunas (Status: PENDING)</p>
+              <p className="font-bold text-sm">
+                Pesanan Belum Lunas (Status: {normalizedStatus})
+              </p>
               <p className="text-xs text-amber-700 dark:text-amber-300 mt-0.5">
-                Pembayaran belum terverifikasi masuk. Silakan selesaikan pembayaran Anda di halaman checkout.
+                {isTerminalCancelled
+                  ? "Transaksi ini tidak aktif atau telah dibatalkan/direfund."
+                  : "Pembayaran belum terverifikasi masuk. Silakan selesaikan pembayaran Anda di halaman checkout."}
               </p>
             </div>
           </div>
-          <button
-            type="button"
-            onClick={() => router.push(`/checkout/${booking.id}`)}
-            className="px-4 py-2 bg-amber-600 hover:bg-amber-700 text-white font-bold text-xs rounded-lg shrink-0 transition-colors cursor-pointer"
-          >
-            Lanjutkan Pembayaran
-          </button>
+          {!isTerminalCancelled && (
+            <button
+              type="button"
+              onClick={() => router.push(`/checkout/${booking.id}`)}
+              className="px-4 py-2 bg-amber-600 hover:bg-amber-700 text-white font-bold text-xs rounded-lg shrink-0 transition-colors cursor-pointer"
+            >
+              Lanjutkan Pembayaran
+            </button>
+          )}
         </div>
       )}
 
@@ -560,12 +571,16 @@ export default function BookingReceiptPage() {
         <div className="py-6 border-b border-slate-200 dark:border-slate-800 print:border-slate-300">
           <div className="flex items-center gap-2 mb-3 text-xs font-bold text-slate-900 dark:text-white print:text-black uppercase tracking-wider">
             <Receipt className="w-3.5 h-3.5 text-emerald-600" />
-            <span>Rincian Pembayaran Lunas</span>
+            <span>{isPaid ? "Rincian Pembayaran Lunas" : "Rincian Tagihan Pembayaran"}</span>
           </div>
 
           <div className="bg-slate-50/60 dark:bg-slate-800/30 print:bg-white rounded-xl border border-slate-200/80 dark:border-slate-800 print:border-slate-300 p-4 text-xs space-y-2">
             <div className="flex items-center justify-between text-slate-600 dark:text-slate-300 print:text-slate-700">
-              <span>Uang Muka / Sewa Kos Bulan Pertama</span>
+              <span>
+                {booking.isRenewal
+                  ? "Sewa Kos Perpanjangan Bulanan"
+                  : "Uang Muka / Sewa Kos Bulan Pertama"}
+              </span>
               <span className="font-medium text-slate-900 dark:text-white print:text-black">
                 {formatRupiah(booking.pricing.rentPrice)}
               </span>
@@ -676,6 +691,66 @@ export default function BookingReceiptPage() {
             )}
           </div>
         </div>
+
+        {/* Pengesahan & Tanda Tangan Resmi (Saat Lunas) */}
+        {isPaid && (
+          <div
+            data-testid="official-signature"
+            className="py-6 border-b border-slate-200 dark:border-slate-800 print:border-slate-300"
+          >
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-6 items-end text-center">
+              <div className="space-y-2">
+                <div className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 print:text-slate-600 uppercase tracking-wider">
+                  Pengesahan Platform Resmi
+                </div>
+                <div className="h-16 flex items-center justify-center">
+                  <div className="inline-flex items-center gap-2 border border-dashed border-emerald-500 dark:border-emerald-600 print:border-emerald-700 px-3.5 py-2 rounded-xl bg-emerald-50/60 dark:bg-emerald-950/30 print:bg-transparent text-emerald-800 dark:text-emerald-300 print:text-black">
+                    <CheckCircle2 className="w-4 h-4 text-emerald-600 print:text-black shrink-0" />
+                    <div className="text-left">
+                      <div className="text-[10px] font-black tracking-wider uppercase leading-tight">
+                        KOSPASTI VERIFIED
+                      </div>
+                      <div className="text-[9px] font-semibold opacity-80">
+                        Tertandatangani Secara Digital
+                      </div>
+                    </div>
+                  </div>
+                </div>
+                <div className="font-bold text-xs text-slate-900 dark:text-white print:text-black border-t border-slate-200 dark:border-slate-700 print:border-slate-400 pt-1.5">
+                  Tim Escrow &amp; Keuangan KosPasti
+                  <span className="block text-[10px] font-mono font-normal text-slate-500 print:text-slate-600">
+                    REF-{booking.id.slice(0, 8).toUpperCase()}
+                  </span>
+                </div>
+              </div>
+
+              <div className="space-y-2">
+                <div className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 print:text-slate-600 uppercase tracking-wider">
+                  Pemilik / Pengelola Properti
+                </div>
+                <div className="h-16 flex items-center justify-center">
+                  <div className="inline-flex items-center gap-2 border border-dashed border-slate-300 dark:border-slate-700 print:border-slate-400 px-3.5 py-2 rounded-xl bg-slate-50 dark:bg-slate-800/50 print:bg-transparent text-slate-700 dark:text-slate-200 print:text-black">
+                    <ShieldCheck className="w-4 h-4 text-emerald-600 print:text-black shrink-0" />
+                    <div className="text-left">
+                      <div className="text-[10px] font-bold uppercase leading-tight">
+                        TERKONFIRMASI SISTEM
+                      </div>
+                      <div className="text-[9px] text-slate-500 dark:text-slate-400 print:text-slate-600">
+                        Disahkan: {formatDate(booking.paidAt || booking.createdAt)}
+                      </div>
+                    </div>
+                  </div>
+                </div>
+                <div className="font-bold text-xs text-slate-900 dark:text-white print:text-black border-t border-slate-200 dark:border-slate-700 print:border-slate-400 pt-1.5">
+                  {booking.property?.owner?.name || "Pengelola Properti Kos"}
+                  <span className="block text-[10px] font-normal text-slate-500 print:text-slate-600">
+                    Mitra Resmi KosPasti
+                  </span>
+                </div>
+              </div>
+            </div>
+          </div>
+        )}
 
         {/* Legal Escrow Notice & Footer */}
         <div className="pt-6 text-[10px] sm:text-[11px] text-slate-400 dark:text-slate-500 print:text-slate-500 leading-relaxed space-y-3">

@@ -58,6 +58,27 @@ export const RECURRING_BILLING_ELIGIBLE_STATUSES = [
 ];
 
 /**
+ * Status booking pasca-pembayaran yang dianggap sah/lunas pada kuitansi digital (/receipt/[bookingId]).
+ */
+export const RECEIPT_PAID_STATUSES = [
+  "PAID",
+  "SUCCESS",
+  "CONFIRMED",
+  "ACCEPTED",
+  "APPROVED",
+  "COMPLETED",
+  "PAYOUT_PENDING",
+  "PAYOUT_PAID",
+] as const;
+
+export function isBookingPaidStatus(status?: string | null): boolean {
+  if (!status) return false;
+  return (RECEIPT_PAID_STATUSES as readonly string[]).includes(
+    status.trim().toUpperCase()
+  );
+}
+
+/**
  * @deprecated Gunakan RESERVED_BOOKING_STATUSES untuk logika inventaris/kamar atau PAID_CONFIRMED_STATUSES untuk siklus hunian.
  */
 export const ACTIVE_BOOKING_STATUSES = RESERVED_BOOKING_STATUSES;

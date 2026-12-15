@@ -58,7 +58,7 @@ describe("E-Receipt Resmi & Voucher Booking Siap Cetak (#372)", () => {
       );
       const content = fs.readFileSync(filePath, "utf-8");
 
-      expect(content).toContain("Voucher Booking &amp; Bukti Pembayaran Resmi");
+      expect(content).toContain("Voucher Booking & Bukti Pembayaran Resmi");
       expect(content).toContain("Data Penyewa (Mahasiswa)");
       expect(content).toContain("Data Properti Kos &amp; Kontak Pemilik");
       expect(content).toContain("Instruksi Serah Terima Kunci Kamar");

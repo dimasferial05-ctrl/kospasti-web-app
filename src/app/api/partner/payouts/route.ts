@@ -2,7 +2,7 @@ import { NextResponse } from "next/server";
 import { cookies } from "next/headers";
 import { verifyOwnerToken } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
-import { INITIAL_COMMISSION_RATE, RENEWAL_COMMISSION_RATE } from "@/lib/midtrans";
+import { resolvePayoutMetrics } from "@/lib/payout-metrics";
 
 export async function GET() {
   try {
@@ -33,34 +33,47 @@ export async function GET() {
             user: true,
           },
         },
+        invoice: {
+          select: {
+            id: true,
+            invoice_number: true,
+            month_period: true,
+            booking: {
+              select: {
+                student_name: true,
+                move_in_date: true,
+                checkin_confirmed_at: true,
+                property: {
+                  select: {
+                    id: true,
+                    name: true,
+                  },
+                },
+              },
+            },
+          },
+        },
+        batch: {
+          select: {
+            id: true,
+            batch_code: true,
+            status: true,
+          },
+        },
       },
       orderBy: { created_at: "desc" },
     });
 
     const normalizedPayouts = payouts.map((p) => {
-      const isRenewal =
-        p.payout_type === "MONTHLY_RENEWAL" || Boolean(p.booking?.is_renewal);
-      const fallbackRate = isRenewal ? RENEWAL_COMMISSION_RATE : INITIAL_COMMISSION_RATE;
-
-      let gross = p.gross_amount || 0;
-      let fee = p.platform_fee || 0;
-      let net = p.net_amount || 0;
-
-      // Fallback data legacy: hanya jika gross_amount masih 0 namun amount ada
-      if (gross <= 0 && p.amount > 0) {
-        gross = p.amount;
-        fee = Math.round(gross * fallbackRate);
-        net = Math.max(0, gross - fee);
-      } else if (net <= 0 && gross > 0) {
-        fee = isRenewal ? 0 : fee > 0 ? fee : Math.round(gross * fallbackRate);
-        net = Math.max(0, gross - fee);
-      }
+      const metrics = resolvePayoutMetrics(p);
 
       return {
         ...p,
-        gross_amount: gross,
-        platform_fee: fee,
-        net_amount: net,
+        gross_amount: metrics.gross,
+        platform_fee: metrics.fee,
+        net_amount: metrics.net,
+        commission_rate: metrics.commissionRate,
+        commission_amount: metrics.fee,
       };
     });
 

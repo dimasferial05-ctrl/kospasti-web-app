@@ -16,6 +16,7 @@ import {
   ShieldCheck,
   Zap,
 } from "lucide-react";
+import { resolvePayoutMetrics } from "@/lib/payout-metrics";
 
 export interface PayoutInvoiceModalProps {
   isOpen: boolean;
@@ -29,6 +30,8 @@ export interface PayoutInvoiceModalProps {
     gross_amount?: number;
     platform_fee?: number;
     net_amount?: number;
+    commission_rate?: number | null;
+    commission_amount?: number | null;
     status: string;
     payout_method_snapshot?: string | null;
     disbursement_id?: string | null;
@@ -44,10 +47,27 @@ export interface PayoutInvoiceModalProps {
       student_whatsapp?: string;
       move_in_date?: string;
       checkin_confirmed_at?: string | null;
+      is_renewal?: boolean;
+      commission_rate?: number | null;
+      commission_amount?: number | null;
       property?: {
         id?: string;
         name?: string;
       };
+    } | null;
+    invoice?: {
+      id?: string;
+      invoice_number?: string;
+      month_period?: number;
+      booking?: {
+        student_name?: string;
+        move_in_date?: string;
+        checkin_confirmed_at?: string | null;
+        property?: {
+          id?: string;
+          name?: string;
+        } | null;
+      } | null;
     } | null;
   } | null;
   partnerName?: string;
@@ -86,26 +106,13 @@ export function PayoutInvoiceModal({
     });
   };
 
-  // Safe parsing for calculations with fallback (menghormati platform_fee === 0 pada renewal)
-  const hasExplicitBreakdown =
-    (payout.gross_amount ?? 0) > 0 && (payout.net_amount ?? 0) > 0;
-  const isRenewal = payout.payout_type === "MONTHLY_RENEWAL";
-  const gross =
-    payout.gross_amount && payout.gross_amount > 0
-      ? payout.gross_amount
-      : payout.amount || 0;
-  const fee = hasExplicitBreakdown
-    ? payout.platform_fee ?? 0
-    : isRenewal
-    ? 0
-    : payout.platform_fee && payout.platform_fee > 0
-    ? payout.platform_fee
-    : Math.round(gross * 0.05);
-  const net =
-    payout.net_amount && payout.net_amount > 0
-      ? payout.net_amount
-      : Math.max(0, gross - fee);
-  const commissionPct = gross > 0 ? Math.round((fee / gross) * 100) : 0;
+  const {
+    gross,
+    fee,
+    net,
+    commissionPercent: commissionPct,
+    isRenewal,
+  } = resolvePayoutMetrics(payout);
 
   // Parsing snapshot rekening
   let accountInfo: { bank_name?: string; account_number?: string; account_holder?: string } | null = null;
@@ -218,15 +225,31 @@ export function PayoutInvoiceModal({
               </span>
               <p className="font-extrabold text-slate-900 dark:text-white flex items-center gap-1.5">
                 <Building2 className="w-3.5 h-3.5 text-slate-500" />
-                <span>{payout.booking?.property?.name || "-"}</span>
+                <span>
+                  {payout.booking?.property?.name ||
+                    payout.invoice?.booking?.property?.name ||
+                    "-"}
+                </span>
               </p>
               <p className="text-slate-600 dark:text-slate-300 flex items-center gap-1.5">
                 <User className="w-3.5 h-3.5 text-slate-500" />
-                <span>{payout.booking?.student_name || "Penyewa"}</span>
+                <span>
+                  {payout.booking?.student_name ||
+                    payout.invoice?.booking?.student_name ||
+                    "Penyewa"}
+                </span>
               </p>
               <p className="text-slate-500 flex items-center gap-1.5 text-[11px]">
                 <Calendar className="w-3.5 h-3.5 text-slate-400" />
-                <span>Check-in: {formatDate(payout.booking?.checkin_confirmed_at || payout.booking?.move_in_date)}</span>
+                <span>
+                  Check-in:{" "}
+                  {formatDate(
+                    payout.booking?.checkin_confirmed_at ||
+                      payout.booking?.move_in_date ||
+                      payout.invoice?.booking?.checkin_confirmed_at ||
+                      payout.invoice?.booking?.move_in_date
+                  )}
+                </span>
               </p>
             </div>
 
@@ -259,11 +282,16 @@ export function PayoutInvoiceModal({
               </div>
 
               <div className="flex items-center justify-between text-indigo-700 dark:text-indigo-400 bg-indigo-50/50 dark:bg-indigo-950/30 p-2 rounded-lg">
-                <div className="flex items-center gap-1">
-                  <Percent className="w-3.5 h-3.5" />
+                <div className="flex items-center gap-1.5 flex-wrap">
+                  <Percent className="w-3.5 h-3.5 shrink-0" />
                   <span>Potongan Komisi Platform KosPasti ({commissionPct}%)</span>
+                  {isRenewal && commissionPct === 0 && (
+                    <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded-full bg-emerald-100 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300">
+                      Perpanjangan Bulanan &mdash; Bebas Komisi
+                    </span>
+                  )}
                 </div>
-                <span className="font-semibold">- {formatRupiah(fee)}</span>
+                <span className="font-semibold shrink-0">- {formatRupiah(fee)}</span>
               </div>
 
               <div className="pt-2 border-t border-slate-200 dark:border-slate-800 flex items-center justify-between">
