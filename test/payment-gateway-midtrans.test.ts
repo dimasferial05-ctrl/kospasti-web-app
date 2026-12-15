@@ -162,6 +162,16 @@ describe("Integrasi Payment Gateway Midtrans, Monetisasi & Webhook (Issue #394)"
   });
 
   describe("3. Webhook Handler & Idempotency (/api/webhooks/payment)", () => {
+    beforeEach(() => {
+      vi.spyOn(prisma.webhookEvent, "findUnique").mockResolvedValue(null);
+      vi.spyOn(prisma.webhookEvent, "create").mockResolvedValue({
+        id: "evt-mock-1",
+      } as unknown as never);
+      vi.spyOn(prisma.webhookEvent, "update").mockResolvedValue({
+        id: "evt-mock-1",
+      } as unknown as never);
+    });
+
     it("menolak 401 jika signature key dari Midtrans tidak cocok", async () => {
       const orderId = "BKG-TEST-001";
       const payload = {
@@ -200,6 +210,8 @@ describe("Integrasi Payment Gateway Midtrans, Monetisasi & Webhook (Issue #394)"
       vi.spyOn(prisma.booking, "findUnique").mockResolvedValueOnce({
         id: orderId,
         status: "PAID",
+        amount: 1000000,
+        service_fee: SERVICE_FEE,
       } as unknown as never);
 
       const updateSpy = vi.spyOn(prisma.booking, "update");
@@ -336,6 +348,8 @@ describe("Integrasi Payment Gateway Midtrans, Monetisasi & Webhook (Issue #394)"
       vi.spyOn(prisma.booking, "findUnique").mockResolvedValueOnce({
         id: orderId,
         status: "PENDING",
+        amount: 1500000,
+        service_fee: SERVICE_FEE,
         property_id: "prop-1",
         room_type_id: "room-type-1",
       } as unknown as never);
@@ -424,6 +438,8 @@ describe("Integrasi Payment Gateway Midtrans, Monetisasi & Webhook (Issue #394)"
       vi.spyOn(prisma.booking, "findUnique").mockResolvedValueOnce({
         id: orderId,
         status: "CANCELLED",
+        amount: 1500000,
+        service_fee: SERVICE_FEE,
         property_id: "prop-1",
       } as unknown as never);
 
@@ -467,6 +483,8 @@ describe("Integrasi Payment Gateway Midtrans, Monetisasi & Webhook (Issue #394)"
       vi.spyOn(prisma.booking, "findUnique").mockResolvedValueOnce({
         id: orderId,
         status: "PENDING",
+        amount: 1500000,
+        service_fee: SERVICE_FEE,
         property_id: "prop-1",
         room_type_id: "room-type-1",
       } as unknown as never);

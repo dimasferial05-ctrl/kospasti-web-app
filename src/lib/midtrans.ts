@@ -208,6 +208,21 @@ export function verifyMidtransSignature(
   signatureKey: string
 ): boolean {
   try {
+    if (typeof signatureKey !== "string" || !signatureKey.trim()) {
+      return false;
+    }
+
+    const normalizedSignature = signatureKey.trim().toLowerCase();
+    const receivedBuf = Buffer.from(normalizedSignature, "utf-8");
+
+    const safeCompareHex = (expectedHex: string): boolean => {
+      const expectedBuf = Buffer.from(expectedHex.toLowerCase(), "utf-8");
+      if (expectedBuf.length !== receivedBuf.length) {
+        return false;
+      }
+      return crypto.timingSafeEqual(expectedBuf, receivedBuf);
+    };
+
     const serverKey = getMidtransServerKey();
     const keysToTry = [serverKey];
 
@@ -227,13 +242,7 @@ export function verifyMidtransSignature(
         .update(rawString)
         .digest("hex");
 
-      if (
-        calculatedSignature.length === signatureKey.length &&
-        crypto.timingSafeEqual(
-          Buffer.from(calculatedSignature, "utf-8"),
-          Buffer.from(signatureKey, "utf-8")
-        )
-      ) {
+      if (safeCompareHex(calculatedSignature)) {
         return true;
       }
 
@@ -248,13 +257,7 @@ export function verifyMidtransSignature(
         .update(altRawString)
         .digest("hex");
 
-      if (
-        altSignature.length === signatureKey.length &&
-        crypto.timingSafeEqual(
-          Buffer.from(altSignature, "utf-8"),
-          Buffer.from(signatureKey, "utf-8")
-        )
-      ) {
+      if (safeCompareHex(altSignature)) {
         return true;
       }
     }
@@ -345,13 +348,22 @@ export function calculatePlatformCommission(
   };
 }
 
+export type EvaluatedMidtransStatus =
+  | "PAID"
+  | "PENDING"
+  | "CANCELLED"
+  | "REFUNDED"
+  | "PARTIAL_REFUNDED"
+  | "DISPUTED"
+  | "UNKNOWN";
+
 /**
  * Evaluasi status notifikasi Midtrans ke status pesanan KosPasti
  */
 export function evaluateMidtransStatus(
   transactionStatus: string,
   fraudStatus?: string
-): "PAID" | "PENDING" | "CANCELLED" | "UNKNOWN" {
+): EvaluatedMidtransStatus {
   const status = transactionStatus?.toLowerCase();
   const fraud = fraudStatus?.toLowerCase();
 
@@ -361,6 +373,9 @@ export function evaluateMidtransStatus(
     }
     if (fraud === "accept") {
       return "PAID";
+    }
+    if (fraud === "deny") {
+      return "CANCELLED";
     }
   }
 
@@ -379,6 +394,18 @@ export function evaluateMidtransStatus(
     status === "failure"
   ) {
     return "CANCELLED";
+  }
+
+  if (status === "refund") {
+    return "REFUNDED";
+  }
+
+  if (status === "partial_refund") {
+    return "PARTIAL_REFUNDED";
+  }
+
+  if (status === "chargeback" || status === "partial_chargeback") {
+    return "DISPUTED";
   }
 
   return "UNKNOWN";

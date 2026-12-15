@@ -8,6 +8,15 @@ import {
   INITIAL_COMMISSION_RATE,
   RENEWAL_COMMISSION_RATE,
 } from "@/lib/midtrans";
+import { BOOKING_POST_PAID_STATUSES } from "@/lib/midtrans-webhook";
+
+const BLOCKED_FULFILLMENT_STATUSES = [
+  "CANCELLED",
+  "REJECTED",
+  "REFUND_REQUESTED",
+  "REFUNDED",
+  "DISPUTED",
+];
 
 export interface FulfillPaidBookingParams {
   bookingId: string;
@@ -65,12 +74,23 @@ export async function fulfillPaidBooking({
     };
   }
 
-  // 2. Idempotency Check: Jika status sudah PAID atau COMPLETED, jangan proses ulang
-  if (booking.status === "PAID" || booking.status === "COMPLETED") {
+  const currentStatus = String(booking.status || "").toUpperCase();
+
+  // 2a. Idempotency & State-Machine Guard: Status pasca-bayar tidak boleh ditimpa mundur ke PAID
+  if ((BOOKING_POST_PAID_STATUSES as readonly string[]).includes(currentStatus)) {
     return {
       success: true,
       alreadyPaid: true,
-      message: "Booking sudah berstatus lunas sebelumnya (Idempotent OK)",
+      message: `Booking sudah berstatus ${currentStatus} sebelumnya (Idempotent OK)`,
+      data: booking,
+    };
+  }
+
+  // 2b. Cegah pemrosesan pembayaran pada status terminal / dispute / refund
+  if (BLOCKED_FULFILLMENT_STATUSES.includes(currentStatus)) {
+    return {
+      success: false,
+      message: `Tidak dapat memproses pembayaran karena booking berstatus ${currentStatus}`,
       data: booking,
     };
   }
