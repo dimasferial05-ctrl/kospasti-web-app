@@ -51,6 +51,17 @@ export async function POST(
       );
     }
 
+    if (payout.batch_id) {
+      return NextResponse.json(
+        {
+          success: false,
+          error:
+            "Item payout ini tergabung dalam antrean PayoutBatch kolektif. Harap cairkan melalui tab Pencairan Kolektif (/api/admin/payouts/batch).",
+        },
+        { status: 409 }
+      );
+    }
+
     const payoutMethod = payout.owner.payout_method;
     if (!payoutMethod) {
       return NextResponse.json(

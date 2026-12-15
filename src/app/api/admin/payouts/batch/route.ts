@@ -1,3 +1,4 @@
+import crypto from "crypto";
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import {
@@ -190,23 +191,7 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    const pendingPayoutIds = batch.payouts.map((p) => p.id);
-    const totalTransferAmount = batch.payouts.reduce(
-      (sum, p) => sum + (p.net_amount || p.amount || 0),
-      0
-    );
-
-    if (totalTransferAmount <= 0) {
-      return NextResponse.json(
-        {
-          success: false,
-          error: "Total nominal pencairan batch tidak valid.",
-        },
-        { status: 400 }
-      );
-    }
-
-    // Kunci atomik BATCH_PENDING -> PROCESSING untuk mencegah double-transfer paralel
+    // Kunci atomik BATCH_PENDING -> PROCESSING terlebih dahulu untuk mencegah race condition & double-transfer
     const locked = await prisma.payoutBatch.updateMany({
       where: {
         id: batch.id,
@@ -228,6 +213,54 @@ export async function POST(request: NextRequest) {
       );
     }
 
+    // Re-query item PAYOUT_PENDING setelah lock berhasil agar snapshot tidak stale
+    const lockedPayouts = await prisma.payout.findMany({
+      where: {
+        batch_id: batch.id,
+        status: "PAYOUT_PENDING",
+      },
+      orderBy: { created_at: "asc" },
+    });
+
+    const pendingPayoutIds = lockedPayouts.map((p) => p.id);
+    const totalTransferAmount = lockedPayouts.reduce(
+      (sum, p) => sum + (p.net_amount || p.amount || 0),
+      0
+    );
+
+    if (pendingPayoutIds.length === 0 || totalTransferAmount <= 0) {
+      await prisma.payoutBatch.update({
+        where: { id: batch.id },
+        data: {
+          status: PAYOUT_BATCH_PENDING_STATUS,
+          total_amount: 0,
+          total_items: 0,
+        },
+      });
+      return NextResponse.json(
+        {
+          success: false,
+          error:
+            pendingPayoutIds.length === 0
+              ? "Tidak ada item payout tertunda (PAYOUT_PENDING) di dalam batch ini."
+              : "Total nominal pencairan batch tidak valid.",
+        },
+        { status: 400 }
+      );
+    }
+
+    const sortedPayoutIds = [...pendingPayoutIds].sort().join(",");
+    const attemptMarker =
+      batch.updated_at instanceof Date ? batch.updated_at.toISOString() : "init";
+    const idempotencyDigest = crypto
+      .createHash("sha256")
+      .update(
+        `${batch.id}|${sortedPayoutIds}|${totalTransferAmount}|${attemptMarker}`
+      )
+      .digest("hex")
+      .slice(0, 16);
+    const idempotencyKey = `batch-${batch.id.slice(0, 12)}-${idempotencyDigest}`;
+
     // Eksekusi 1x transfer Midtrans Iris untuk seluruh item dalam batch
     let disbursementResult;
     try {
@@ -241,6 +274,7 @@ export async function POST(request: NextRequest) {
           notes ||
           `Batched Payout ${batch.batch_code} (${pendingPayoutIds.length} tagihan)`,
         ownerEmail: batch.owner.email,
+        idempotencyKey,
       });
     } catch (gatewayErr: unknown) {
       const errMsg =
@@ -265,7 +299,7 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    if (!disbursementResult.success) {
+    if (!disbursementResult.success || disbursementResult.status === "failed") {
       await prisma.payoutBatch.update({
         where: { id: batch.id },
         data: {
@@ -273,7 +307,7 @@ export async function POST(request: NextRequest) {
           disbursement_status: "failed",
           disbursement_error: (
             disbursementResult.error ||
-            "Gagal mentransfer dana via Midtrans Iris"
+            "Transfer ditolak atau gagal di Midtrans Iris"
           ).slice(0, 500),
         },
       });
@@ -281,7 +315,7 @@ export async function POST(request: NextRequest) {
       return NextResponse.json(
         {
           success: false,
-          error: `Pencairan batch via Midtrans Iris gagal: ${disbursementResult.error || "Terjadi kesalahan pada gateway transfer."}`,
+          error: `Pencairan batch via Midtrans Iris gagal: ${disbursementResult.error || "Transfer ditolak oleh gateway."}`,
         },
         { status: 502 }
       );
@@ -306,55 +340,68 @@ export async function POST(request: NextRequest) {
         ? `Pencairan batch ${batch.batch_code} via Midtrans Iris (Simulator Mode).`
         : `Pencairan batch ${batch.batch_code} berhasil via Midtrans Iris.`);
 
-    const linkedBookingIds = batch.payouts
+    const linkedBookingIds = lockedPayouts
       .map((p) => p.booking_id)
       .filter((id): id is string => Boolean(id));
 
-    const updatedBatch = await prisma.$transaction(async (tx) => {
-      const updated = await tx.payoutBatch.update({
-        where: { id: batch.id },
-        data: {
-          status: "COMPLETED",
-          total_amount: totalTransferAmount,
-          total_items: pendingPayoutIds.length,
-          disbursement_reference_no: disbursementResult.referenceNo || null,
-          disbursement_status: disbursementResult.status || "completed",
-          disbursement_provider: disbursementResult.provider || "MIDTRANS_IRIS",
-          disbursement_error: null,
-          processed_at: now,
-          processed_by: "Admin KosPasti",
-          notes: resolvedNotes,
-        },
-      });
-
-      await tx.payout.updateMany({
-        where: {
-          id: { in: pendingPayoutIds },
-          status: "PAYOUT_PENDING",
-        },
-        data: {
-          status: "PAYOUT_PAID",
-          disbursement_id: disbursementResult.disbursementId || null,
-          disbursement_reference_no: disbursementResult.referenceNo || null,
-          disbursement_status: disbursementResult.status || "completed",
-          disbursement_provider: disbursementResult.provider || "MIDTRANS_IRIS",
-          disbursement_error: null,
-          processed_at: now,
-          processed_by: "Admin KosPasti",
-          payout_method_snapshot: snapshot,
-          notes: resolvedNotes,
-        },
-      });
-
-      if (linkedBookingIds.length > 0) {
-        await tx.booking.updateMany({
-          where: { id: { in: linkedBookingIds } },
-          data: { status: "PAYOUT_PAID" },
+    let updatedBatch;
+    try {
+      updatedBatch = await prisma.$transaction(async (tx) => {
+        const updated = await tx.payoutBatch.update({
+          where: { id: batch.id },
+          data: {
+            status: "COMPLETED",
+            total_amount: totalTransferAmount,
+            total_items: pendingPayoutIds.length,
+            disbursement_reference_no: disbursementResult.referenceNo || null,
+            disbursement_status: disbursementResult.status || "completed",
+            disbursement_provider: disbursementResult.provider || "MIDTRANS_IRIS",
+            disbursement_error: null,
+            processed_at: now,
+            processed_by: "Admin KosPasti",
+            notes: resolvedNotes,
+          },
         });
-      }
 
-      return updated;
-    });
+        await tx.payout.updateMany({
+          where: {
+            id: { in: pendingPayoutIds },
+            status: "PAYOUT_PENDING",
+          },
+          data: {
+            status: "PAYOUT_PAID",
+            disbursement_id: disbursementResult.disbursementId || null,
+            disbursement_reference_no: disbursementResult.referenceNo || null,
+            disbursement_status: disbursementResult.status || "completed",
+            disbursement_provider: disbursementResult.provider || "MIDTRANS_IRIS",
+            disbursement_error: null,
+            processed_at: now,
+            processed_by: "Admin KosPasti",
+            payout_method_snapshot: snapshot,
+            notes: resolvedNotes,
+          },
+        });
+
+        if (linkedBookingIds.length > 0) {
+          await tx.booking.updateMany({
+            where: { id: { in: linkedBookingIds } },
+            data: { status: "PAYOUT_PAID" },
+          });
+        }
+
+        return updated;
+      });
+    } catch (txErr) {
+      console.error("[CRITICAL RECONCILIATION - PAYOUT BATCH]:", {
+        batchId: batch.id,
+        batchCode: batch.batch_code,
+        referenceNo: disbursementResult.referenceNo || null,
+        totalTransferAmount,
+        pendingPayoutIds,
+        error: txErr instanceof Error ? txErr.message : txErr,
+      });
+      throw txErr;
+    }
 
     try {
       await notifyPayoutProcessed({
