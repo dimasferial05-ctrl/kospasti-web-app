@@ -96,6 +96,12 @@ export function getMidtransSnapScriptUrl(): string {
     : "https://app.sandbox.midtrans.com/snap/snap.js";
 }
 
+export function getMidtransCoreApiBaseUrl(): string {
+  return isMidtransProduction()
+    ? "https://api.midtrans.com/v2"
+    : "https://api.sandbox.midtrans.com/v2";
+}
+
 export interface SnapItemDetail {
   id: string;
   name: string;
@@ -194,6 +200,138 @@ export async function createSnapTransaction(
   return {
     token: responseBody.token,
     redirect_url: responseBody.redirect_url,
+  };
+}
+
+export interface MidtransTransactionStatusResult {
+  found: boolean;
+  statusCode: string;
+  orderId: string;
+  transactionId: string | null;
+  transactionStatus: string | null;
+  fraudStatus?: string;
+  paymentType: string | null;
+  grossAmount: string | number | null;
+  settlementTime: string | null;
+  statusMessage: string;
+  raw: Record<string, unknown>;
+}
+
+/**
+ * Memeriksa status transaksi aktual ke Midtrans Core API:
+ * GET /v2/{order_id}/status dengan Basic Auth MIDTRANS_SERVER_KEY.
+ * Catatan: Jika transaksi belum dibuat/belum dipilih di Midtrans (status_code 404),
+ * kembalikan { found: false } tanpa melempar error.
+ */
+export async function getMidtransTransactionStatus(
+  orderId: string
+): Promise<MidtransTransactionStatusResult> {
+  const cleanOrderId = orderId?.trim();
+  if (!cleanOrderId) {
+    throw new Error("Order ID Midtrans tidak boleh kosong.");
+  }
+
+  validateMidtransConfig();
+  const serverKey = getMidtransServerKey();
+  const statusUrl = `${getMidtransCoreApiBaseUrl()}/${encodeURIComponent(cleanOrderId)}/status`;
+  const authHeader = `Basic ${Buffer.from(`${serverKey}:`).toString("base64")}`;
+
+  let response: Response;
+  try {
+    response = await fetch(statusUrl, {
+      method: "GET",
+      headers: {
+        Accept: "application/json",
+        Authorization: authHeader,
+      },
+      cache: "no-store",
+      signal: AbortSignal.timeout(10000),
+    });
+  } catch (err: unknown) {
+    const errMsg = err instanceof Error ? err.message : "Network error";
+    throw new Error(`Midtrans Status API Error (network): ${errMsg}`);
+  }
+
+  const responseBody = (await response.json().catch(() => ({}))) as Record<
+    string,
+    unknown
+  >;
+  const bodyStatusCode = String(
+    responseBody?.status_code ?? response.status ?? ""
+  );
+
+  // Transaksi belum dibuat / user belum memilih metode bayar di Snap bukan merupakan error
+  if (response.status === 404 || bodyStatusCode === "404") {
+    return {
+      found: false,
+      statusCode: "404",
+      orderId: cleanOrderId,
+      transactionId: null,
+      transactionStatus: null,
+      fraudStatus: undefined,
+      paymentType: null,
+      grossAmount: null,
+      settlementTime: null,
+      statusMessage:
+        typeof responseBody?.status_message === "string"
+          ? responseBody.status_message
+          : "Transaction doesn't exist.",
+      raw: responseBody,
+    };
+  }
+
+  if (!response.ok) {
+    const errorMsg =
+      typeof responseBody?.status_message === "string"
+        ? responseBody.status_message
+        : "Gagal mengambil status transaksi dari Midtrans";
+    throw new Error(
+      `Midtrans Status API Error (${response.status}): ${errorMsg}`
+    );
+  }
+
+  return {
+    found: true,
+    statusCode: bodyStatusCode || "200",
+    orderId:
+      typeof responseBody.order_id === "string"
+        ? responseBody.order_id
+        : cleanOrderId,
+    transactionId:
+      typeof responseBody.transaction_id === "string" &&
+      responseBody.transaction_id.trim()
+        ? responseBody.transaction_id.trim()
+        : null,
+    transactionStatus:
+      typeof responseBody.transaction_status === "string" &&
+      responseBody.transaction_status.trim()
+        ? responseBody.transaction_status.trim().toLowerCase()
+        : null,
+    fraudStatus:
+      typeof responseBody.fraud_status === "string" &&
+      responseBody.fraud_status.trim()
+        ? responseBody.fraud_status.trim().toLowerCase()
+        : undefined,
+    paymentType:
+      typeof responseBody.payment_type === "string" &&
+      responseBody.payment_type.trim()
+        ? responseBody.payment_type.trim()
+        : null,
+    grossAmount:
+      typeof responseBody.gross_amount === "string" ||
+      typeof responseBody.gross_amount === "number"
+        ? responseBody.gross_amount
+        : null,
+    settlementTime:
+      typeof responseBody.settlement_time === "string" &&
+      responseBody.settlement_time.trim()
+        ? responseBody.settlement_time.trim()
+        : null,
+    statusMessage:
+      typeof responseBody.status_message === "string"
+        ? responseBody.status_message
+        : "Success",
+    raw: responseBody,
   };
 }
 
