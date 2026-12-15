@@ -14,6 +14,10 @@ import {
   isGrossAmountMatch,
 } from "@/lib/midtrans-webhook";
 import { fulfillPaidBooking } from "@/lib/payment-fulfillment";
+import {
+  detachRefundedInvoicePayoutFromBatch,
+  enqueueInvoiceToPayoutBatch,
+} from "@/lib/payout-batch-service";
 import { sendWhatsAppMessage } from "@/lib/whatsapp";
 import { createInAppNotification } from "@/lib/notifications";
 import { RESERVED_BOOKING_STATUSES } from "@/lib/booking-statuses";
@@ -311,20 +315,43 @@ export async function POST(request: Request) {
       }
 
       if (evaluatedStatus === "PAID") {
-        const updatedInvoice = await prisma.invoice.updateMany({
-          where: {
-            id: invoice.id,
-            status: { in: [...INVOICE_PAYABLE_STATUSES] },
-          },
-          data: {
-            status: "PAID",
-            paid_at: new Date(),
-            payment_method: cleanPaymentType || "MIDTRANS",
-            payment_gateway_ref: cleanTransactionId,
-          },
+        const paidAt = new Date();
+        const invoicePaidApplied = await prisma.$transaction(async (tx) => {
+          const updatedInvoice = await tx.invoice.updateMany({
+            where: {
+              id: invoice.id,
+              status: { in: [...INVOICE_PAYABLE_STATUSES] },
+            },
+            data: {
+              status: "PAID",
+              paid_at: paidAt,
+              payment_method: cleanPaymentType || "MIDTRANS",
+              payment_gateway_ref: cleanTransactionId,
+            },
+          });
+
+          if (updatedInvoice.count === 0) {
+            return false;
+          }
+
+          if (invoice.owner_id) {
+            await enqueueInvoiceToPayoutBatch(
+              tx,
+              {
+                id: invoice.id,
+                owner_id: invoice.owner_id,
+                amount: invoice.amount,
+                platform_fee: invoice.platform_fee,
+                net_owner_amount: invoice.net_owner_amount,
+              },
+              paidAt
+            );
+          }
+
+          return true;
         });
 
-        if (updatedInvoice.count > 0 && invoice.booking?.student_whatsapp) {
+        if (invoicePaidApplied && invoice.booking?.student_whatsapp) {
           try {
             await sendWhatsAppMessage({
               to: invoice.booking.student_whatsapp,
@@ -356,21 +383,13 @@ export async function POST(request: Request) {
 
       if (evaluatedStatus === "REFUNDED") {
         await prisma.$transaction(async (tx) => {
-          await tx.invoice.update({
-            where: { id: invoice.id },
+          const updated = await tx.invoice.updateMany({
+            where: { id: invoice.id, status: "PAID" },
             data: { status: "REFUNDED" },
           });
-          await tx.payout.updateMany({
-            where: {
-              invoice_id: invoice.id,
-              status: "PAYOUT_PENDING",
-            },
-            data: {
-              status: "PAYOUT_FAILED",
-              notes:
-                "Dibatalkan otomatis karena invoice di-refund melalui Midtrans.",
-            },
-          });
+          if (updated.count > 0) {
+            await detachRefundedInvoicePayoutFromBatch(tx, invoice.id);
+          }
         });
         await finalizeWebhookEvent("PROCESSED");
         return NextResponse.json(

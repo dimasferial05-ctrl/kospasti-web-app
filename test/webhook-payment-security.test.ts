@@ -642,7 +642,7 @@ describe("Keamanan Webhook Midtrans 4 Lapis & Penanganan Refund/Dispute (PAY-06)
       expect(rtUpdateSpy).not.toHaveBeenCalled();
     });
 
-    it("memproses refund Invoice: mengubah ke REFUNDED dan membatalkan PAYOUT_PENDING via invoice_id", async () => {
+    it("memproses refund Invoice: mengubah ke REFUNDED, membatalkan PAYOUT_PENDING, dan mengurangi saldo PayoutBatch", async () => {
       vi.spyOn(prisma.invoice, "findFirst").mockResolvedValueOnce({
         id: "inv-ref-1",
         invoice_number: "INV-202612-REF",
@@ -650,14 +650,27 @@ describe("Keamanan Webhook Midtrans 4 Lapis & Penanganan Refund/Dispute (PAY-06)
         total_amount: 855000,
       } as never);
 
-      const invoiceUpdateSpy = vi.fn().mockResolvedValue({});
+      const invoiceUpdateManySpy = vi.fn().mockResolvedValue({ count: 1 });
       const payoutUpdateManySpy = vi.fn().mockResolvedValue({ count: 1 });
+      const payoutBatchUpdateManySpy = vi.fn().mockResolvedValue({ count: 1 });
 
       vi.spyOn(prisma, "$transaction").mockImplementationOnce(
         (async (cb: (tx: Record<string, unknown>) => Promise<unknown>) => {
           return cb({
-            invoice: { update: invoiceUpdateSpy },
-            payout: { updateMany: payoutUpdateManySpy },
+            invoice: { updateMany: invoiceUpdateManySpy },
+            payout: {
+              findUnique: vi.fn().mockResolvedValue({
+                id: "pay-inv-1",
+                invoice_id: "inv-ref-1",
+                status: "PAYOUT_PENDING",
+                batch_id: "batch-inv-1",
+                net_amount: 850000,
+              }),
+              updateMany: payoutUpdateManySpy,
+            },
+            payoutBatch: {
+              updateMany: payoutBatchUpdateManySpy,
+            },
           });
         }) as never
       );
@@ -675,13 +688,25 @@ describe("Keamanan Webhook Midtrans 4 Lapis & Penanganan Refund/Dispute (PAY-06)
       );
 
       expect(res.status).toBe(200);
-      expect(invoiceUpdateSpy).toHaveBeenCalledWith({
-        where: { id: "inv-ref-1" },
+      expect(invoiceUpdateManySpy).toHaveBeenCalledWith({
+        where: { id: "inv-ref-1", status: "PAID" },
         data: { status: "REFUNDED" },
       });
       expect(payoutUpdateManySpy).toHaveBeenCalledWith({
-        where: { invoice_id: "inv-ref-1", status: "PAYOUT_PENDING" },
-        data: expect.objectContaining({ status: "PAYOUT_FAILED" }),
+        where: { id: "pay-inv-1", status: "PAYOUT_PENDING" },
+        data: expect.objectContaining({ status: "PAYOUT_FAILED", batch_id: null }),
+      });
+      expect(payoutBatchUpdateManySpy).toHaveBeenCalledWith({
+        where: {
+          id: "batch-inv-1",
+          status: "BATCH_PENDING",
+          total_amount: { gte: 850000 },
+          total_items: { gte: 1 },
+        },
+        data: {
+          total_amount: { decrement: 850000 },
+          total_items: { decrement: 1 },
+        },
       });
     });
 

@@ -353,7 +353,11 @@ describe("Sistem Penagihan & Invoice Sewa Bulanan Otomatis (Recurring Billing)",
       const mockInvoice = {
         id: "inv-uuid-12345",
         invoice_number: "INV-202609-XYZ",
+        owner_id: "owner-1",
         month_period: 2,
+        amount: 1000000,
+        platform_fee: 0,
+        net_owner_amount: 1000000,
         total_amount: 1005000,
         status: "PENDING",
         booking: {
@@ -372,9 +376,30 @@ describe("Sistem Penagihan & Invoice Sewa Bulanan Otomatis (Recurring Billing)",
         id: "evt-inv-1",
       } as any);
       vi.spyOn(prisma.invoice, "findFirst").mockResolvedValue(mockInvoice as any);
-      const updateManySpy = vi
-        .spyOn(prisma.invoice, "updateMany")
-        .mockResolvedValue({ count: 1 } as any);
+      const updateManySpy = vi.fn().mockResolvedValue({ count: 1 });
+      const invoiceUpdateSpy = vi.fn().mockResolvedValue({});
+      const payoutCreateSpy = vi.fn().mockResolvedValue({ id: "payout-inv-1" });
+      const payoutBatchCreateSpy = vi
+        .fn()
+        .mockResolvedValue({ id: "batch-1", status: "BATCH_PENDING" });
+
+      vi.spyOn(prisma, "$transaction").mockImplementationOnce(async (cb: any) => {
+        return cb({
+          invoice: {
+            updateMany: updateManySpy,
+            update: invoiceUpdateSpy,
+          },
+          payout: {
+            findUnique: vi.fn().mockResolvedValue(null),
+            create: payoutCreateSpy,
+          },
+          payoutBatch: {
+            findFirst: vi.fn().mockResolvedValue(null),
+            create: payoutBatchCreateSpy,
+            updateMany: vi.fn().mockResolvedValue({ count: 1 }),
+          },
+        });
+      });
       const waSpy = vi.spyOn(whatsappLib, "sendWhatsAppMessage");
 
       const payload = {
@@ -408,6 +433,8 @@ describe("Sistem Penagihan & Invoice Sewa Bulanan Otomatis (Recurring Billing)",
           }),
         })
       );
+      expect(payoutBatchCreateSpy).toHaveBeenCalledTimes(1);
+      expect(payoutCreateSpy).toHaveBeenCalledTimes(1);
       expect(waSpy).toHaveBeenCalled();
     });
   });
