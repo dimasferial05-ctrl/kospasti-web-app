@@ -34,6 +34,26 @@ export async function GET(request: NextRequest) {
             room_type: true,
           },
         },
+        invoice: {
+          select: {
+            id: true,
+            invoice_number: true,
+            month_period: true,
+            booking: {
+              select: {
+                student_name: true,
+                property: { select: { id: true, name: true } },
+              },
+            },
+          },
+        },
+        batch: {
+          select: {
+            id: true,
+            batch_code: true,
+            status: true,
+          },
+        },
         owner: {
           include: {
             payout_method: true,
