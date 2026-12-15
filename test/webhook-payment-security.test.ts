@@ -642,7 +642,7 @@ describe("Keamanan Webhook Midtrans 4 Lapis & Penanganan Refund/Dispute (PAY-06)
       expect(rtUpdateSpy).not.toHaveBeenCalled();
     });
 
-    it("memproses refund Invoice: mengubah ke REFUNDED dan membatalkan PAYOUT_PENDING via invoice_id", async () => {
+    it("memproses refund Invoice: mengubah ke REFUNDED, membatalkan PAYOUT_PENDING, dan mengurangi saldo PayoutBatch", async () => {
       vi.spyOn(prisma.invoice, "findFirst").mockResolvedValueOnce({
         id: "inv-ref-1",
         invoice_number: "INV-202612-REF",
@@ -652,12 +652,31 @@ describe("Keamanan Webhook Midtrans 4 Lapis & Penanganan Refund/Dispute (PAY-06)
 
       const invoiceUpdateSpy = vi.fn().mockResolvedValue({});
       const payoutUpdateManySpy = vi.fn().mockResolvedValue({ count: 1 });
+      const payoutBatchUpdateSpy = vi.fn().mockResolvedValue({});
 
       vi.spyOn(prisma, "$transaction").mockImplementationOnce(
         (async (cb: (tx: Record<string, unknown>) => Promise<unknown>) => {
           return cb({
             invoice: { update: invoiceUpdateSpy },
-            payout: { updateMany: payoutUpdateManySpy },
+            payout: {
+              findUnique: vi.fn().mockResolvedValue({
+                id: "pay-inv-1",
+                invoice_id: "inv-ref-1",
+                status: "PAYOUT_PENDING",
+                batch_id: "batch-inv-1",
+                net_amount: 850000,
+              }),
+              updateMany: payoutUpdateManySpy,
+            },
+            payoutBatch: {
+              findUnique: vi.fn().mockResolvedValue({
+                id: "batch-inv-1",
+                status: "BATCH_PENDING",
+                total_amount: 850000,
+                total_items: 1,
+              }),
+              update: payoutBatchUpdateSpy,
+            },
           });
         }) as never
       );
@@ -680,8 +699,12 @@ describe("Keamanan Webhook Midtrans 4 Lapis & Penanganan Refund/Dispute (PAY-06)
         data: { status: "REFUNDED" },
       });
       expect(payoutUpdateManySpy).toHaveBeenCalledWith({
-        where: { invoice_id: "inv-ref-1", status: "PAYOUT_PENDING" },
-        data: expect.objectContaining({ status: "PAYOUT_FAILED" }),
+        where: { id: "pay-inv-1", status: "PAYOUT_PENDING" },
+        data: expect.objectContaining({ status: "PAYOUT_FAILED", batch_id: null }),
+      });
+      expect(payoutBatchUpdateSpy).toHaveBeenCalledWith({
+        where: { id: "batch-inv-1" },
+        data: { total_amount: 0, total_items: 0 },
       });
     });
 

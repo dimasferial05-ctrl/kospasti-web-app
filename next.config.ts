@@ -102,6 +102,15 @@ const withPWA = withPWAInit({
 
 const nextConfig: NextConfig = {
   turbopack: {},
+  async redirects() {
+    return [
+      {
+        source: "/profile",
+        destination: "/profil",
+        permanent: true,
+      },
+    ];
+  },
   async headers() {
     return [
       {

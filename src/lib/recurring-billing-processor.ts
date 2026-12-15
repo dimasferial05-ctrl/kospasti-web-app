@@ -6,7 +6,9 @@ import {
 } from "@/lib/midtrans";
 import { sendWhatsAppMessage } from "@/lib/whatsapp";
 import { createInAppNotification } from "@/lib/notifications";
-import { PAID_CONFIRMED_STATUSES } from "@/lib/booking-statuses";
+import { RECURRING_BILLING_ELIGIBLE_STATUSES } from "@/lib/booking-statuses";
+
+export const BOOKINGS_FALLBACK_PATH = "/profil?tab=bookings";
 
 export interface RecurringBillingSummary {
   invoicesCreated: number;
@@ -38,7 +40,8 @@ export async function generateMonthlyInvoices(
   try {
     const activeBookings = await prisma.booking.findMany({
       where: {
-        status: { in: PAID_CONFIRMED_STATUSES },
+        status: { in: RECURRING_BILLING_ELIGIBLE_STATUSES },
+        checkout_confirmed_at: null,
       },
       include: {
         property: {
@@ -149,7 +152,7 @@ export async function generateMonthlyInvoices(
           );
           const baseUrl =
             process.env.NEXT_PUBLIC_APP_URL || "http://localhost:3000";
-          snapRedirectUrl = `${baseUrl}/pesanan`;
+          snapRedirectUrl = `${baseUrl}${BOOKINGS_FALLBACK_PATH}`;
         }
 
         // Simpan entitas Invoice ke database
@@ -238,7 +241,7 @@ export async function sendDueBillingReminders(
         );
         const payUrl =
           invoice.snap_redirect_url ||
-          `${process.env.NEXT_PUBLIC_APP_URL || "http://localhost:3000"}/pesanan`;
+          `${process.env.NEXT_PUBLIC_APP_URL || "http://localhost:3000"}${BOOKINGS_FALLBACK_PATH}`;
 
         // 1. Cek Pengingat H-7 (antara 6 s.d. 8 hari sebelum jatuh tempo)
         if (
