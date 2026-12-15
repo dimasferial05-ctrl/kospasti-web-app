@@ -372,7 +372,9 @@ describe("Sistem Penagihan & Invoice Sewa Bulanan Otomatis (Recurring Billing)",
         id: "evt-inv-1",
       } as any);
       vi.spyOn(prisma.invoice, "findFirst").mockResolvedValue(mockInvoice as any);
-      const updateSpy = vi.spyOn(prisma.invoice, "update").mockResolvedValue({} as any);
+      const updateManySpy = vi
+        .spyOn(prisma.invoice, "updateMany")
+        .mockResolvedValue({ count: 1 } as any);
       const waSpy = vi.spyOn(whatsappLib, "sendWhatsAppMessage");
 
       const payload = {
@@ -396,9 +398,9 @@ describe("Sistem Penagihan & Invoice Sewa Bulanan Otomatis (Recurring Billing)",
 
       expect(res.status).toBe(200);
       expect(data.status).toBe("OK");
-      expect(updateSpy).toHaveBeenCalledWith(
+      expect(updateManySpy).toHaveBeenCalledWith(
         expect.objectContaining({
-          where: { id: "inv-uuid-12345" },
+          where: { id: "inv-uuid-12345", status: { in: ["PENDING", "OVERDUE"] } },
           data: expect.objectContaining({
             status: "PAID",
             payment_method: "qris",

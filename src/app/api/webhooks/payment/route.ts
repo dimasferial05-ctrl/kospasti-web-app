@@ -10,6 +10,7 @@ import {
   calculateExpectedInvoiceGrossAmount,
   canBookingTransition,
   canInvoiceTransition,
+  INVOICE_PAYABLE_STATUSES,
   isGrossAmountMatch,
 } from "@/lib/midtrans-webhook";
 import { fulfillPaidBooking } from "@/lib/payment-fulfillment";
@@ -133,28 +134,73 @@ export async function POST(request: Request) {
         },
       });
 
-      if (existingEvent && existingEvent.processing_status !== "FAILED") {
-        return NextResponse.json(
-          {
-            status: "OK",
-            duplicate: true,
-            message: "Webhook event already processed (Idempotent OK)",
-          },
-          { status: 200 }
-        );
-      }
+      const isCaptureResolution =
+        cleanTransactionStatus === "capture" &&
+        existingEvent?.fraud_status?.toLowerCase() === "challenge" &&
+        (cleanFraudStatus?.toLowerCase() === "accept" ||
+          cleanFraudStatus?.toLowerCase() === "deny");
 
-      if (existingEvent && existingEvent.processing_status === "FAILED") {
-        const retried = await prisma.webhookEvent.update({
-          where: { id: existingEvent.id },
-          data: {
-            processing_status: "RECEIVED",
-            error_message: null,
-            received_at: new Date(),
-            raw_payload: JSON.stringify(payload),
-          },
-        });
-        webhookEventId = retried.id;
+      if (existingEvent) {
+        if (existingEvent.processing_status === "FAILED") {
+          const claimed = await prisma.webhookEvent.updateMany({
+            where: {
+              id: existingEvent.id,
+              processing_status: "FAILED",
+            },
+            data: {
+              processing_status: "RECEIVED",
+              fraud_status: cleanFraudStatus || null,
+              error_message: null,
+              received_at: new Date(),
+              raw_payload: JSON.stringify(payload),
+            },
+          });
+          if (claimed.count === 0) {
+            return NextResponse.json(
+              {
+                status: "OK",
+                duplicate: true,
+                message: "Webhook event already processed (Idempotent OK)",
+              },
+              { status: 200 }
+            );
+          }
+          webhookEventId = existingEvent.id;
+        } else if (isCaptureResolution) {
+          const claimed = await prisma.webhookEvent.updateMany({
+            where: {
+              id: existingEvent.id,
+              fraud_status: existingEvent.fraud_status,
+            },
+            data: {
+              processing_status: "RECEIVED",
+              fraud_status: cleanFraudStatus || null,
+              error_message: null,
+              received_at: new Date(),
+              raw_payload: JSON.stringify(payload),
+            },
+          });
+          if (claimed.count === 0) {
+            return NextResponse.json(
+              {
+                status: "OK",
+                duplicate: true,
+                message: "Webhook event already processed (Idempotent OK)",
+              },
+              { status: 200 }
+            );
+          }
+          webhookEventId = existingEvent.id;
+        } else {
+          return NextResponse.json(
+            {
+              status: "OK",
+              duplicate: true,
+              message: "Webhook event already processed (Idempotent OK)",
+            },
+            { status: 200 }
+          );
+        }
       } else {
         try {
           const created = await prisma.webhookEvent.create({
@@ -265,8 +311,11 @@ export async function POST(request: Request) {
       }
 
       if (evaluatedStatus === "PAID") {
-        await prisma.invoice.update({
-          where: { id: invoice.id },
+        const updatedInvoice = await prisma.invoice.updateMany({
+          where: {
+            id: invoice.id,
+            status: { in: [...INVOICE_PAYABLE_STATUSES] },
+          },
           data: {
             status: "PAID",
             paid_at: new Date(),
@@ -275,7 +324,7 @@ export async function POST(request: Request) {
           },
         });
 
-        if (invoice.booking?.student_whatsapp) {
+        if (updatedInvoice.count > 0 && invoice.booking?.student_whatsapp) {
           try {
             await sendWhatsAppMessage({
               to: invoice.booking.student_whatsapp,
@@ -528,15 +577,22 @@ export async function POST(request: Request) {
         RESERVED_BOOKING_STATUSES.includes(booking.status) &&
         !booking.is_renewal;
 
-      await prisma.$transaction(async (tx) => {
-        await tx.booking.update({
-          where: { id: booking.id },
+      const refundApplied = await prisma.$transaction(async (tx) => {
+        const updated = await tx.booking.updateMany({
+          where: {
+            id: booking.id,
+            status: booking.status,
+          },
           data: {
             status: "REFUNDED",
             refunded_at: new Date(),
             refund_note: appendAuditNote(booking.refund_note, refundEntry),
           },
         });
+
+        if (updated.count === 0) {
+          return false;
+        }
 
         if (shouldRestoreInventory) {
           if (booking.property_id) {
@@ -582,29 +638,33 @@ export async function POST(request: Request) {
             is_used: true,
           },
         });
+
+        return true;
       });
 
-      const propertyName = booking.property?.name || "Kos";
-      await Promise.allSettled([
-        booking.user_id
-          ? createInAppNotification({
-              userId: booking.user_id,
-              title: "Pengembalian Dana (Refund) Diproses",
-              message: `Pembayaran untuk pesanan di ${propertyName} telah di-refund melalui Midtrans.`,
-              type: "BOOKING_STATUS",
-              link: `/receipt/${booking.id}`,
-            })
-          : Promise.resolve(null),
-        booking.property?.owner?.id
-          ? createInAppNotification({
-              ownerId: booking.property.owner.id,
-              title: "Pesanan Dibatalkan / Refund",
-              message: `Pembayaran pesanan ${booking.student_name} di ${propertyName} di-refund melalui Midtrans dan pencairan terkait dibatalkan.`,
-              type: "BOOKING_STATUS",
-              link: "/partner/dashboard/bookings",
-            })
-          : Promise.resolve(null),
-      ]);
+      if (refundApplied) {
+        const propertyName = booking.property?.name || "Kos";
+        await Promise.allSettled([
+          booking.user_id
+            ? createInAppNotification({
+                userId: booking.user_id,
+                title: "Pengembalian Dana (Refund) Diproses",
+                message: `Pembayaran untuk pesanan di ${propertyName} telah di-refund melalui Midtrans.`,
+                type: "BOOKING_STATUS",
+                link: `/receipt/${booking.id}`,
+              })
+            : Promise.resolve(null),
+          booking.property?.owner?.id
+            ? createInAppNotification({
+                ownerId: booking.property.owner.id,
+                title: "Pesanan Dibatalkan / Refund",
+                message: `Pembayaran pesanan ${booking.student_name} di ${propertyName} di-refund melalui Midtrans dan pencairan terkait dibatalkan.`,
+                type: "BOOKING_STATUS",
+                link: "/partner/dashboard/bookings",
+              })
+            : Promise.resolve(null),
+        ]);
+      }
 
       await finalizeWebhookEvent("PROCESSED");
       return NextResponse.json(
@@ -705,16 +765,6 @@ export async function POST(request: Request) {
         { status: 200 }
       );
     }
-
-    // Status pending / transaksi sedang berjalan
-    await finalizeWebhookEvent("PROCESSED");
-    return NextResponse.json(
-      {
-        status: "OK",
-        message: `Notification recorded: status ${cleanTransactionStatus}`,
-      },
-      { status: 200 }
-    );
   } catch (error) {
     console.error("[MIDTRANS WEBHOOK ERROR] Terjadi kegagalan pemrosesan:", error);
     await finalizeWebhookEvent("FAILED", "Internal processing error");

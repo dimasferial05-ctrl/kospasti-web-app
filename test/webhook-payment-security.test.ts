@@ -160,16 +160,16 @@ describe("Keamanan Webhook Midtrans 4 Lapis & Penanganan Refund/Dispute (PAY-06)
       expect(bookingFindSpy).not.toHaveBeenCalled();
     });
 
-    it("mengizinkan retry jika WebhookEvent sebelumnya berstatus FAILED", async () => {
+    it("mengizinkan retry jika WebhookEvent sebelumnya berstatus FAILED melalui klaim atomik updateMany", async () => {
       vi.spyOn(prisma.webhookEvent, "findUnique").mockResolvedValueOnce({
         id: "evt-failed-1",
         transaction_id: "trx-retry-1",
         transaction_status: "settlement",
         processing_status: "FAILED",
       } as never);
-      const updateEventSpy = vi
-        .spyOn(prisma.webhookEvent, "update")
-        .mockResolvedValue({ id: "evt-failed-1" } as never);
+      const updateManyEventSpy = vi
+        .spyOn(prisma.webhookEvent, "updateMany")
+        .mockResolvedValueOnce({ count: 1 } as never);
       vi.spyOn(prisma.booking, "findUnique").mockResolvedValueOnce(null);
 
       const sig = signMidtrans("bkg-retry__1", "200", "1005000", mockServerKey);
@@ -185,10 +185,78 @@ describe("Keamanan Webhook Midtrans 4 Lapis & Penanganan Refund/Dispute (PAY-06)
       );
 
       expect(res.status).toBe(200);
-      expect(updateEventSpy).toHaveBeenCalledWith(
+      expect(updateManyEventSpy).toHaveBeenCalledWith(
         expect.objectContaining({
-          where: { id: "evt-failed-1" },
+          where: { id: "evt-failed-1", processing_status: "FAILED" },
           data: expect.objectContaining({ processing_status: "RECEIVED" }),
+        })
+      );
+    });
+
+    it("mengembalikan 200 OK duplicate jika klaim retry FAILED kalah race condition (count = 0)", async () => {
+      vi.spyOn(prisma.webhookEvent, "findUnique").mockResolvedValueOnce({
+        id: "evt-failed-race",
+        transaction_id: "trx-retry-race",
+        transaction_status: "settlement",
+        processing_status: "FAILED",
+      } as never);
+      vi.spyOn(prisma.webhookEvent, "updateMany").mockResolvedValueOnce({
+        count: 0,
+      } as never);
+      const bookingFindSpy = vi.spyOn(prisma.booking, "findUnique");
+
+      const sig = signMidtrans("bkg-retry__race", "200", "1005000", mockServerKey);
+      const res = await handleWebhook(
+        makeWebhookRequest({
+          order_id: "bkg-retry__race",
+          status_code: "200",
+          gross_amount: "1005000",
+          signature_key: sig,
+          transaction_status: "settlement",
+          transaction_id: "trx-retry-race",
+        })
+      );
+      const data = await res.json();
+
+      expect(res.status).toBe(200);
+      expect(data.duplicate).toBe(true);
+      expect(bookingFindSpy).not.toHaveBeenCalled();
+    });
+
+    it("mengizinkan transisi capture dari fraud_status challenge ke accept", async () => {
+      vi.spyOn(prisma.webhookEvent, "findUnique").mockResolvedValueOnce({
+        id: "evt-cap-1",
+        transaction_id: "trx-cap-1",
+        transaction_status: "capture",
+        fraud_status: "challenge",
+        processing_status: "IGNORED",
+      } as never);
+      const updateManyEventSpy = vi
+        .spyOn(prisma.webhookEvent, "updateMany")
+        .mockResolvedValueOnce({ count: 1 } as never);
+      vi.spyOn(prisma.booking, "findUnique").mockResolvedValueOnce(null);
+
+      const sig = signMidtrans("bkg-cap__1", "200", "1005000", mockServerKey);
+      const res = await handleWebhook(
+        makeWebhookRequest({
+          order_id: "bkg-cap__1",
+          status_code: "200",
+          gross_amount: "1005000",
+          signature_key: sig,
+          transaction_status: "capture",
+          fraud_status: "accept",
+          transaction_id: "trx-cap-1",
+        })
+      );
+
+      expect(res.status).toBe(200);
+      expect(updateManyEventSpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: { id: "evt-cap-1", fraud_status: "challenge" },
+          data: expect.objectContaining({
+            processing_status: "RECEIVED",
+            fraud_status: "accept",
+          }),
         })
       );
     });
@@ -363,7 +431,7 @@ describe("Keamanan Webhook Midtrans 4 Lapis & Penanganan Refund/Dispute (PAY-06)
         },
       } as never);
 
-      const bookingUpdateSpy = vi.fn().mockResolvedValue({});
+      const bookingUpdateManySpy = vi.fn().mockResolvedValue({ count: 1 });
       const propUpdateSpy = vi.fn().mockResolvedValue({});
       const rtUpdateSpy = vi.fn().mockResolvedValue({});
       const unitUpdateSpy = vi.fn().mockResolvedValue({});
@@ -373,7 +441,7 @@ describe("Keamanan Webhook Midtrans 4 Lapis & Penanganan Refund/Dispute (PAY-06)
       vi.spyOn(prisma, "$transaction").mockImplementationOnce(
         (async (cb: (tx: Record<string, unknown>) => Promise<unknown>) => {
           return cb({
-            booking: { update: bookingUpdateSpy },
+            booking: { updateMany: bookingUpdateManySpy },
             property: { update: propUpdateSpy },
             roomType: { update: rtUpdateSpy },
             roomUnit: { update: unitUpdateSpy },
@@ -396,9 +464,9 @@ describe("Keamanan Webhook Midtrans 4 Lapis & Penanganan Refund/Dispute (PAY-06)
       );
 
       expect(res.status).toBe(200);
-      expect(bookingUpdateSpy).toHaveBeenCalledWith(
+      expect(bookingUpdateManySpy).toHaveBeenCalledWith(
         expect.objectContaining({
-          where: { id: "bkg-refund-1" },
+          where: { id: "bkg-refund-1", status: "APPROVED" },
           data: expect.objectContaining({
             status: "REFUNDED",
             refund_note: expect.stringContaining("Full refund"),
@@ -524,6 +592,122 @@ describe("Keamanan Webhook Midtrans 4 Lapis & Penanganan Refund/Dispute (PAY-06)
         where: { booking_id: "bkg-cb-1", status: "PAYOUT_PENDING" },
         data: expect.objectContaining({ status: "PAYOUT_FAILED" }),
       });
+    });
+
+    it("tidak menambah available_rooms pada webhook expire/refund untuk booking perpanjangan (is_renewal: true)", async () => {
+      vi.spyOn(prisma.booking, "findUnique").mockResolvedValueOnce({
+        id: "bkg-renew-ref",
+        status: "PAID",
+        is_renewal: true,
+        amount: 1000000,
+        service_fee: SERVICE_FEE,
+        security_deposit: 0,
+        property_id: "prop-1",
+        room_type_id: "rt-1",
+        student_name: "Budi",
+        property: { name: "Kos Mawar", owner: { id: "owner-1" } },
+      } as never);
+
+      const bookingUpdateManySpy = vi.fn().mockResolvedValue({ count: 1 });
+      const propUpdateSpy = vi.fn();
+      const rtUpdateSpy = vi.fn();
+      const payoutUpdateManySpy = vi.fn().mockResolvedValue({ count: 1 });
+
+      vi.spyOn(prisma, "$transaction").mockImplementationOnce(
+        (async (cb: (tx: Record<string, unknown>) => Promise<unknown>) => {
+          return cb({
+            booking: { updateMany: bookingUpdateManySpy },
+            property: { update: propUpdateSpy },
+            roomType: { update: rtUpdateSpy },
+            payout: { updateMany: payoutUpdateManySpy },
+            magicLink: { updateMany: vi.fn().mockResolvedValue({ count: 0 }) },
+          });
+        }) as never
+      );
+
+      const sig = signMidtrans("bkg-renew-ref__1", "200", "1005000.00", mockServerKey);
+      const res = await handleWebhook(
+        makeWebhookRequest({
+          order_id: "bkg-renew-ref__1",
+          status_code: "200",
+          gross_amount: "1005000.00",
+          signature_key: sig,
+          transaction_status: "refund",
+          transaction_id: "trx-renew-ref-1",
+        })
+      );
+
+      expect(res.status).toBe(200);
+      expect(propUpdateSpy).not.toHaveBeenCalled();
+      expect(rtUpdateSpy).not.toHaveBeenCalled();
+    });
+
+    it("memproses refund Invoice: mengubah ke REFUNDED dan membatalkan PAYOUT_PENDING via invoice_id", async () => {
+      vi.spyOn(prisma.invoice, "findFirst").mockResolvedValueOnce({
+        id: "inv-ref-1",
+        invoice_number: "INV-202612-REF",
+        status: "PAID",
+        total_amount: 855000,
+      } as never);
+
+      const invoiceUpdateSpy = vi.fn().mockResolvedValue({});
+      const payoutUpdateManySpy = vi.fn().mockResolvedValue({ count: 1 });
+
+      vi.spyOn(prisma, "$transaction").mockImplementationOnce(
+        (async (cb: (tx: Record<string, unknown>) => Promise<unknown>) => {
+          return cb({
+            invoice: { update: invoiceUpdateSpy },
+            payout: { updateMany: payoutUpdateManySpy },
+          });
+        }) as never
+      );
+
+      const sig = signMidtrans("INV__inv-ref-1", "200", "855000.00", mockServerKey);
+      const res = await handleWebhook(
+        makeWebhookRequest({
+          order_id: "INV__inv-ref-1",
+          status_code: "200",
+          gross_amount: "855000.00",
+          signature_key: sig,
+          transaction_status: "refund",
+          transaction_id: "trx-inv-ref-1",
+        })
+      );
+
+      expect(res.status).toBe(200);
+      expect(invoiceUpdateSpy).toHaveBeenCalledWith({
+        where: { id: "inv-ref-1" },
+        data: { status: "REFUNDED" },
+      });
+      expect(payoutUpdateManySpy).toHaveBeenCalledWith({
+        where: { invoice_id: "inv-ref-1", status: "PAYOUT_PENDING" },
+        data: expect.objectContaining({ status: "PAYOUT_FAILED" }),
+      });
+    });
+
+    it("mengabaikan settlement berulang pada Invoice yang sudah PAID (state-machine guard)", async () => {
+      vi.spyOn(prisma.invoice, "findFirst").mockResolvedValueOnce({
+        id: "inv-paid-1",
+        invoice_number: "INV-202612-PAID",
+        status: "PAID",
+        total_amount: 855000,
+      } as never);
+      const invoiceUpdateManySpy = vi.spyOn(prisma.invoice, "updateMany");
+
+      const sig = signMidtrans("INV__inv-paid-1", "200", "855000.00", mockServerKey);
+      const res = await handleWebhook(
+        makeWebhookRequest({
+          order_id: "INV__inv-paid-1",
+          status_code: "200",
+          gross_amount: "855000.00",
+          signature_key: sig,
+          transaction_status: "settlement",
+          transaction_id: "trx-inv-paid-dup",
+        })
+      );
+
+      expect(res.status).toBe(200);
+      expect(invoiceUpdateManySpy).not.toHaveBeenCalled();
     });
   });
 
