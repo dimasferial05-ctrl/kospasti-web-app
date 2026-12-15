@@ -42,6 +42,7 @@ export async function generateMonthlyInvoices(
       where: {
         status: { in: RECURRING_BILLING_ELIGIBLE_STATUSES },
         checkout_confirmed_at: null,
+        is_renewal: false,
       },
       include: {
         property: {

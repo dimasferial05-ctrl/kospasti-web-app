@@ -40,8 +40,8 @@ export function generatePayoutBatchCode(
  * Memasukkan Invoice bulanan yang baru lunas ke antrean pencairan kolektif pemilik kos:
  * - Idempoten berdasarkan Payout.invoice_id (@unique)
  * - Nominal bersih 100% sewa (komisi 0%, payout_type = "MONTHLY_RENEWAL")
- * - Otomatis menggabungkan ke PayoutBatch aktif berstatus "BATCH_PENDING" milik owner
- *   (atau membuat PayoutBatch baru jika belum ada), lalu mengakumulasi total_amount & total_items.
+ * - Mengklaim PayoutBatch aktif berstatus "BATCH_PENDING" milik owner secara atomik
+ *   (atau membuat PayoutBatch baru jika belum ada / batch lama sudah PROCESSING).
  * Wajib dijalankan di dalam transaksi Prisma (tx).
  */
 export async function enqueueInvoiceToPayoutBatch(
@@ -71,8 +71,8 @@ export async function enqueueInvoiceToPayoutBatch(
     };
   }
 
-  // 2. Cari PayoutBatch aktif (BATCH_PENDING) milik pemilik kos; buat baru jika belum ada
-  let batch = await tx.payoutBatch.findFirst({
+  // 2. Cari PayoutBatch aktif (BATCH_PENDING) milik pemilik kos dan klaim secara atomik
+  const existingBatch = await tx.payoutBatch.findFirst({
     where: {
       owner_id: invoice.owner_id,
       status: PAYOUT_BATCH_PENDING_STATUS,
@@ -80,17 +80,37 @@ export async function enqueueInvoiceToPayoutBatch(
     orderBy: { created_at: "desc" },
   });
 
-  if (!batch) {
-    batch = await tx.payoutBatch.create({
+  let targetBatchId: string | null = null;
+
+  if (existingBatch) {
+    const claimed = await tx.payoutBatch.updateMany({
+      where: {
+        id: existingBatch.id,
+        status: PAYOUT_BATCH_PENDING_STATUS,
+      },
+      data: {
+        total_amount: { increment: netAmount },
+        total_items: { increment: 1 },
+      },
+    });
+    if (claimed.count > 0) {
+      targetBatchId = existingBatch.id;
+    }
+  }
+
+  // Jika belum ada batch BATCH_PENDING atau batch lama baru saja diproses (count === 0), buat batch baru
+  if (!targetBatchId) {
+    const newBatch = await tx.payoutBatch.create({
       data: {
         batch_code: generatePayoutBatchCode(invoice.owner_id, referenceDate),
         owner_id: invoice.owner_id,
-        total_amount: 0,
-        total_items: 0,
+        total_amount: netAmount,
+        total_items: 1,
         status: PAYOUT_BATCH_PENDING_STATUS,
         disbursement_provider: "MIDTRANS_IRIS",
       },
     });
+    targetBatchId = newBatch.id;
   }
 
   // 3. Buat item Payout bertipe MONTHLY_RENEWAL yang terhubung ke Invoice dan PayoutBatch
@@ -100,7 +120,7 @@ export async function enqueueInvoiceToPayoutBatch(
       invoice_id: invoice.id,
       owner_id: invoice.owner_id,
       payout_type: "MONTHLY_RENEWAL",
-      batch_id: batch.id,
+      batch_id: targetBatchId,
       amount: netAmount,
       gross_amount: grossAmount,
       platform_fee: platformFee,
@@ -109,16 +129,7 @@ export async function enqueueInvoiceToPayoutBatch(
     },
   });
 
-  // 4. Akumulasi total_amount dan total_items pada PayoutBatch secara atomik
-  await tx.payoutBatch.update({
-    where: { id: batch.id },
-    data: {
-      total_amount: { increment: netAmount },
-      total_items: { increment: 1 },
-    },
-  });
-
-  // 5. Simpan referensi payout_id pada Invoice
+  // 4. Simpan referensi payout_id pada Invoice
   await tx.invoice.update({
     where: { id: invoice.id },
     data: { payout_id: createdPayout.id },
@@ -126,7 +137,7 @@ export async function enqueueInvoiceToPayoutBatch(
 
   return {
     payoutId: createdPayout.id,
-    batchId: batch.id,
+    batchId: targetBatchId,
     netAmount,
     createdNewPayout: true,
   };
@@ -134,7 +145,7 @@ export async function enqueueInvoiceToPayoutBatch(
 
 /**
  * Mengeluarkan Payout berstatus PAYOUT_PENDING dari PayoutBatch (BATCH_PENDING)
- * apabila Invoice yang bersangkutan di-refund melalui webhook Midtrans.
+ * secara atomik apabila Invoice yang bersangkutan di-refund melalui webhook Midtrans.
  */
 export async function detachRefundedInvoicePayoutFromBatch(
   tx: Prisma.TransactionClient,
@@ -161,21 +172,17 @@ export async function detachRefundedInvoicePayoutFromBatch(
   });
 
   if (cancelled.count > 0 && existingPayout.batch_id) {
-    const batch = await tx.payoutBatch.findUnique({
-      where: { id: existingPayout.batch_id },
+    await tx.payoutBatch.updateMany({
+      where: {
+        id: existingPayout.batch_id,
+        status: PAYOUT_BATCH_PENDING_STATUS,
+        total_amount: { gte: existingPayout.net_amount },
+        total_items: { gte: 1 },
+      },
+      data: {
+        total_amount: { decrement: existingPayout.net_amount },
+        total_items: { decrement: 1 },
+      },
     });
-
-    if (batch && batch.status === PAYOUT_BATCH_PENDING_STATUS) {
-      await tx.payoutBatch.update({
-        where: { id: batch.id },
-        data: {
-          total_amount: Math.max(
-            0,
-            batch.total_amount - existingPayout.net_amount
-          ),
-          total_items: Math.max(0, batch.total_items - 1),
-        },
-      });
-    }
   }
 }

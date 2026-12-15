@@ -379,7 +379,9 @@ describe("Sistem Penagihan & Invoice Sewa Bulanan Otomatis (Recurring Billing)",
       const updateManySpy = vi.fn().mockResolvedValue({ count: 1 });
       const invoiceUpdateSpy = vi.fn().mockResolvedValue({});
       const payoutCreateSpy = vi.fn().mockResolvedValue({ id: "payout-inv-1" });
-      const payoutBatchUpdateSpy = vi.fn().mockResolvedValue({});
+      const payoutBatchCreateSpy = vi
+        .fn()
+        .mockResolvedValue({ id: "batch-1", status: "BATCH_PENDING" });
 
       vi.spyOn(prisma, "$transaction").mockImplementationOnce(async (cb: any) => {
         return cb({
@@ -393,8 +395,8 @@ describe("Sistem Penagihan & Invoice Sewa Bulanan Otomatis (Recurring Billing)",
           },
           payoutBatch: {
             findFirst: vi.fn().mockResolvedValue(null),
-            create: vi.fn().mockResolvedValue({ id: "batch-1", status: "BATCH_PENDING" }),
-            update: payoutBatchUpdateSpy,
+            create: payoutBatchCreateSpy,
+            updateMany: vi.fn().mockResolvedValue({ count: 1 }),
           },
         });
       });
@@ -431,8 +433,8 @@ describe("Sistem Penagihan & Invoice Sewa Bulanan Otomatis (Recurring Billing)",
           }),
         })
       );
+      expect(payoutBatchCreateSpy).toHaveBeenCalledTimes(1);
       expect(payoutCreateSpy).toHaveBeenCalledTimes(1);
-      expect(payoutBatchUpdateSpy).toHaveBeenCalledTimes(1);
       expect(waSpy).toHaveBeenCalled();
     });
   });

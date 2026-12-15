@@ -650,14 +650,14 @@ describe("Keamanan Webhook Midtrans 4 Lapis & Penanganan Refund/Dispute (PAY-06)
         total_amount: 855000,
       } as never);
 
-      const invoiceUpdateSpy = vi.fn().mockResolvedValue({});
+      const invoiceUpdateManySpy = vi.fn().mockResolvedValue({ count: 1 });
       const payoutUpdateManySpy = vi.fn().mockResolvedValue({ count: 1 });
-      const payoutBatchUpdateSpy = vi.fn().mockResolvedValue({});
+      const payoutBatchUpdateManySpy = vi.fn().mockResolvedValue({ count: 1 });
 
       vi.spyOn(prisma, "$transaction").mockImplementationOnce(
         (async (cb: (tx: Record<string, unknown>) => Promise<unknown>) => {
           return cb({
-            invoice: { update: invoiceUpdateSpy },
+            invoice: { updateMany: invoiceUpdateManySpy },
             payout: {
               findUnique: vi.fn().mockResolvedValue({
                 id: "pay-inv-1",
@@ -669,13 +669,7 @@ describe("Keamanan Webhook Midtrans 4 Lapis & Penanganan Refund/Dispute (PAY-06)
               updateMany: payoutUpdateManySpy,
             },
             payoutBatch: {
-              findUnique: vi.fn().mockResolvedValue({
-                id: "batch-inv-1",
-                status: "BATCH_PENDING",
-                total_amount: 850000,
-                total_items: 1,
-              }),
-              update: payoutBatchUpdateSpy,
+              updateMany: payoutBatchUpdateManySpy,
             },
           });
         }) as never
@@ -694,17 +688,25 @@ describe("Keamanan Webhook Midtrans 4 Lapis & Penanganan Refund/Dispute (PAY-06)
       );
 
       expect(res.status).toBe(200);
-      expect(invoiceUpdateSpy).toHaveBeenCalledWith({
-        where: { id: "inv-ref-1" },
+      expect(invoiceUpdateManySpy).toHaveBeenCalledWith({
+        where: { id: "inv-ref-1", status: "PAID" },
         data: { status: "REFUNDED" },
       });
       expect(payoutUpdateManySpy).toHaveBeenCalledWith({
         where: { id: "pay-inv-1", status: "PAYOUT_PENDING" },
         data: expect.objectContaining({ status: "PAYOUT_FAILED", batch_id: null }),
       });
-      expect(payoutBatchUpdateSpy).toHaveBeenCalledWith({
-        where: { id: "batch-inv-1" },
-        data: { total_amount: 0, total_items: 0 },
+      expect(payoutBatchUpdateManySpy).toHaveBeenCalledWith({
+        where: {
+          id: "batch-inv-1",
+          status: "BATCH_PENDING",
+          total_amount: { gte: 850000 },
+          total_items: { gte: 1 },
+        },
+        data: {
+          total_amount: { decrement: 850000 },
+          total_items: { decrement: 1 },
+        },
       });
     });
 

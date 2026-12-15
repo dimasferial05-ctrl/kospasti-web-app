@@ -80,6 +80,7 @@ describe("Recurring Billing, Fallback Route & PayoutBatch Integration (PAY-09 / 
           where: {
             status: { in: RECURRING_BILLING_ELIGIBLE_STATUSES },
             checkout_confirmed_at: null,
+            is_renewal: false,
           },
         })
       );
@@ -261,7 +262,6 @@ describe("Recurring Billing, Fallback Route & PayoutBatch Integration (PAY-09 / 
       const batchCreateSpy = vi
         .fn()
         .mockResolvedValue({ id: "batch-new-1", status: PAYOUT_BATCH_PENDING_STATUS });
-      const batchUpdateSpy = vi.fn().mockResolvedValue({});
       const payoutCreateSpy = vi
         .fn()
         .mockResolvedValue({ id: "pay-inv-new-1", net_amount: 850000 });
@@ -281,7 +281,7 @@ describe("Recurring Billing, Fallback Route & PayoutBatch Integration (PAY-09 / 
             payoutBatch: {
               findFirst: vi.fn().mockResolvedValue(null),
               create: batchCreateSpy,
-              update: batchUpdateSpy,
+              updateMany: vi.fn().mockResolvedValue({ count: 1 }),
             },
           });
         }) as never
@@ -309,8 +309,8 @@ describe("Recurring Billing, Fallback Route & PayoutBatch Integration (PAY-09 / 
           data: expect.objectContaining({
             owner_id: "owner-kos-1",
             status: "BATCH_PENDING",
-            total_amount: 0,
-            total_items: 0,
+            total_amount: 850000,
+            total_items: 1,
           }),
         })
       );
@@ -328,22 +328,15 @@ describe("Recurring Billing, Fallback Route & PayoutBatch Integration (PAY-09 / 
           status: "PAYOUT_PENDING",
         }),
       });
-      expect(batchUpdateSpy).toHaveBeenCalledWith({
-        where: { id: "batch-new-1" },
-        data: {
-          total_amount: { increment: 850000 },
-          total_items: { increment: 1 },
-        },
-      });
       expect(invoiceUpdateSpy).toHaveBeenCalledWith({
         where: { id: "inv-batch-1" },
         data: { payout_id: "pay-inv-new-1" },
       });
     });
 
-    it("menggabungkan Invoice kedua milik pemilik yang sama ke PayoutBatch BATCH_PENDING yang sudah ada", async () => {
+    it("menggabungkan Invoice kedua milik pemilik yang sama ke PayoutBatch BATCH_PENDING yang sudah ada via updateMany atomik", async () => {
       const batchCreateSpy = vi.fn();
-      const batchUpdateSpy = vi.fn().mockResolvedValue({});
+      const batchUpdateManySpy = vi.fn().mockResolvedValue({ count: 1 });
       const payoutCreateSpy = vi
         .fn()
         .mockResolvedValue({ id: "pay-inv-2", net_amount: 900000 });
@@ -362,7 +355,7 @@ describe("Recurring Billing, Fallback Route & PayoutBatch Integration (PAY-09 / 
             total_items: 1,
           }),
           create: batchCreateSpy,
-          update: batchUpdateSpy,
+          updateMany: batchUpdateManySpy,
         },
         invoice: {
           update: invoiceUpdateSpy,
@@ -380,12 +373,62 @@ describe("Recurring Billing, Fallback Route & PayoutBatch Integration (PAY-09 / 
       expect(result.createdNewPayout).toBe(true);
       expect(result.batchId).toBe("batch-existing-1");
       expect(batchCreateSpy).not.toHaveBeenCalled();
-      expect(batchUpdateSpy).toHaveBeenCalledWith({
-        where: { id: "batch-existing-1" },
+      expect(batchUpdateManySpy).toHaveBeenCalledWith({
+        where: { id: "batch-existing-1", status: "BATCH_PENDING" },
         data: {
           total_amount: { increment: 900000 },
           total_items: { increment: 1 },
         },
+      });
+    });
+
+    it("membuat PayoutBatch baru jika batch lama baru saja berpindah ke PROCESSING (updateMany count = 0)", async () => {
+      const batchCreateSpy = vi
+        .fn()
+        .mockResolvedValue({ id: "batch-fresh-2", status: "BATCH_PENDING" });
+      const batchUpdateManySpy = vi.fn().mockResolvedValue({ count: 0 });
+      const payoutCreateSpy = vi
+        .fn()
+        .mockResolvedValue({ id: "pay-inv-3", net_amount: 900000 });
+
+      const fakeTx = {
+        payout: {
+          findUnique: vi.fn().mockResolvedValue(null),
+          create: payoutCreateSpy,
+        },
+        payoutBatch: {
+          findFirst: vi.fn().mockResolvedValue({
+            id: "batch-now-processing",
+            status: "BATCH_PENDING",
+          }),
+          create: batchCreateSpy,
+          updateMany: batchUpdateManySpy,
+        },
+        invoice: {
+          update: vi.fn().mockResolvedValue({}),
+        },
+      };
+
+      const result = await enqueueInvoiceToPayoutBatch(fakeTx as never, {
+        id: "inv-3",
+        owner_id: "owner-kos-1",
+        amount: 900000,
+        platform_fee: 0,
+        net_owner_amount: 900000,
+      });
+
+      expect(result.batchId).toBe("batch-fresh-2");
+      expect(batchCreateSpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: expect.objectContaining({
+            total_amount: 900000,
+            total_items: 1,
+            status: "BATCH_PENDING",
+          }),
+        })
+      );
+      expect(payoutCreateSpy).toHaveBeenCalledWith({
+        data: expect.objectContaining({ batch_id: "batch-fresh-2" }),
       });
     });
 
@@ -417,8 +460,8 @@ describe("Recurring Billing, Fallback Route & PayoutBatch Integration (PAY-09 / 
       expect(batchUpdateSpy).not.toHaveBeenCalled();
     });
 
-    it("detachRefundedInvoicePayoutFromBatch membatalkan Payout dan mengurangi saldo PayoutBatch BATCH_PENDING", async () => {
-      const batchUpdateSpy = vi.fn().mockResolvedValue({});
+    it("detachRefundedInvoicePayoutFromBatch membatalkan Payout dan mengurangi saldo PayoutBatch BATCH_PENDING secara atomik", async () => {
+      const batchUpdateManySpy = vi.fn().mockResolvedValue({ count: 1 });
       const payoutUpdateManySpy = vi.fn().mockResolvedValue({ count: 1 });
 
       const fakeTx = {
@@ -433,13 +476,7 @@ describe("Recurring Billing, Fallback Route & PayoutBatch Integration (PAY-09 / 
           updateMany: payoutUpdateManySpy,
         },
         payoutBatch: {
-          findUnique: vi.fn().mockResolvedValue({
-            id: "batch-active-1",
-            status: "BATCH_PENDING",
-            total_amount: 1750000,
-            total_items: 2,
-          }),
-          update: batchUpdateSpy,
+          updateMany: batchUpdateManySpy,
         },
       };
 
@@ -449,9 +486,17 @@ describe("Recurring Billing, Fallback Route & PayoutBatch Integration (PAY-09 / 
         where: { id: "pay-to-detach", status: "PAYOUT_PENDING" },
         data: expect.objectContaining({ status: "PAYOUT_FAILED", batch_id: null }),
       });
-      expect(batchUpdateSpy).toHaveBeenCalledWith({
-        where: { id: "batch-active-1" },
-        data: { total_amount: 900000, total_items: 1 },
+      expect(batchUpdateManySpy).toHaveBeenCalledWith({
+        where: {
+          id: "batch-active-1",
+          status: "BATCH_PENDING",
+          total_amount: { gte: 850000 },
+          total_items: { gte: 1 },
+        },
+        data: {
+          total_amount: { decrement: 850000 },
+          total_items: { decrement: 1 },
+        },
       });
     });
   });

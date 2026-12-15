@@ -383,11 +383,13 @@ export async function POST(request: Request) {
 
       if (evaluatedStatus === "REFUNDED") {
         await prisma.$transaction(async (tx) => {
-          await tx.invoice.update({
-            where: { id: invoice.id },
+          const updated = await tx.invoice.updateMany({
+            where: { id: invoice.id, status: "PAID" },
             data: { status: "REFUNDED" },
           });
-          await detachRefundedInvoicePayoutFromBatch(tx, invoice.id);
+          if (updated.count > 0) {
+            await detachRefundedInvoicePayoutFromBatch(tx, invoice.id);
+          }
         });
         await finalizeWebhookEvent("PROCESSED");
         return NextResponse.json(
